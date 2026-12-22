@@ -9,6 +9,7 @@ export function getDashboardHtml(): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="pi-csrf-token" content="__PI_CSRF_TOKEN__">
   <title>⚡ Pi Agent Dashboard | pi-agent-mcp</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -161,7 +162,7 @@ export function getDashboardHtml(): string {
             </div>
             <h3 class="text-sm font-medium text-slate-300 mb-1">No active workers</h3>
             <p class="text-xs text-slate-500 max-w-md mx-auto">
-              Autonomous workers dispatched via <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi_run_task</code>, <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">run_pi_worker</code>, or DeepSeek Harness will stream logs and live activity here in real-time.
+              Autonomous workers dispatched via <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi_run_task</code>, <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">run_pi_worker</code>, or <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi-live</code> will stream logs and live activity here in real-time.
             </p>
           </div>
         </div>
@@ -467,7 +468,7 @@ export function getDashboardHtml(): string {
             </div>
             <h3 class="text-sm font-medium text-slate-300 mb-1">No active workers</h3>
             <p class="text-xs text-slate-500 max-w-md mx-auto">
-              Autonomous workers dispatched via <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi_run_task</code>, <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">run_pi_worker</code>, or DeepSeek Harness will stream logs and live activity here in real-time.
+              Autonomous workers dispatched via <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi_run_task</code>, <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">run_pi_worker</code>, or <code class="text-slate-400 bg-obsidian px-1.5 py-0.5 rounded">pi-live</code> will stream logs and live activity here in real-time.
             </p>
           </div>\`;
         return;
@@ -577,11 +578,23 @@ export function getDashboardHtml(): string {
       }
     }
 
+    // Attach CSRF token on state-changing same-origin requests
+    function apiFetch(url, options = {}) {
+      const meta = document.querySelector('meta[name="pi-csrf-token"]');
+      const csrfToken = meta ? meta.getAttribute('content') : '';
+      const method = (options.method || 'GET').toUpperCase();
+      const headers = { ...(options.headers || {}) };
+      if (method !== 'GET' && method !== 'HEAD' && csrfToken && csrfToken !== '__PI_CSRF_TOKEN__') {
+        headers['X-CSRF-Token'] = csrfToken;
+      }
+      return fetch(url, { ...options, headers });
+    }
+
     // Abort Worker
     async function abortWorker(taskId) {
       if (!confirm('Are you sure you want to abort worker ' + taskId + '?')) return;
       try {
-        const res = await fetch('/api/cancel', {
+        const res = await apiFetch('/api/cancel', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskId })
@@ -748,7 +761,7 @@ export function getDashboardHtml(): string {
       resDiv.innerHTML = '<span class="text-slate-400 animate-pulse">Testing endpoint reachability...</span>';
 
       try {
-        const res = await fetch('/api/test-provider', {
+        const res = await apiFetch('/api/test-provider', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url, timeoutMs: 3000 })
@@ -776,7 +789,7 @@ export function getDashboardHtml(): string {
       }
 
       try {
-        const res = await fetch('/api/config', {
+        const res = await apiFetch('/api/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -826,7 +839,7 @@ export function getDashboardHtml(): string {
       };
 
       try {
-        const res = await fetch('/api/config', {
+        const res = await apiFetch('/api/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

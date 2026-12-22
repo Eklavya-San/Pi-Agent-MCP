@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { cancelPiTask, cancelDshTask, listActiveTasks, registerActiveTask, unregisterActiveTask } from "../src/runner.js";
+import {
+  cancelPiTask,
+  cancelDshTask,
+  listActiveTasks,
+  registerActiveTask,
+  unregisterActiveTask,
+} from "../src/runner.js";
 
 describe("Pi Task Cancellation & Active Registry", () => {
   it("should register, list, and cancel active tasks with cancelPiTask", () => {

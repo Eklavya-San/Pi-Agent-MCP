@@ -27,66 +27,70 @@ async function waitForListenerCount(count: number, timeoutMs = 2000): Promise<vo
   }
 }
 
-function connectSse(port: number): Promise<SseClient> {
+function connectSse(port: number, token: string): Promise<SseClient> {
   return new Promise((resolve, reject) => {
     const events: any[] = [];
     const rawChunks: string[] = [];
     const listeners: Array<(evt: any) => void> = [];
 
-    const req = http.get(`http://127.0.0.1:${port}/api/events`, (res) => {
-      let buffer = "";
+    const req = http.get(
+      `http://127.0.0.1:${port}/api/events`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      (res) => {
+        let buffer = "";
 
-      res.on("data", (chunk: Buffer) => {
-        const str = chunk.toString("utf-8");
-        rawChunks.push(str);
-        buffer += str;
+        res.on("data", (chunk: Buffer) => {
+          const str = chunk.toString("utf-8");
+          rawChunks.push(str);
+          buffer += str;
 
-        const parts = buffer.split("\n\n");
-        buffer = parts.pop() || "";
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() || "";
 
-        for (const part of parts) {
-          const trimmed = part.trim();
-          if (trimmed.startsWith("data:")) {
-            const jsonStr = trimmed.slice(5).trim();
-            try {
-              const parsed = JSON.parse(jsonStr);
-              events.push(parsed);
-              for (const l of [...listeners]) {
-                l(parsed);
-              }
-            } catch {}
-          }
-        }
-      });
-
-      const waitForEvent = (predicate: (evt: any) => boolean, timeoutMs = 3000): Promise<any> => {
-        const existing = events.find(predicate);
-        if (existing) return Promise.resolve(existing);
-
-        return new Promise((resWait, rejWait) => {
-          const timer = setTimeout(() => {
-            rejWait(new Error("Timeout waiting for SSE event"));
-          }, timeoutMs);
-
-          const listener = (evt: any) => {
-            if (predicate(evt)) {
-              clearTimeout(timer);
-              const idx = listeners.indexOf(listener);
-              if (idx >= 0) listeners.splice(idx, 1);
-              resWait(evt);
+          for (const part of parts) {
+            const trimmed = part.trim();
+            if (trimmed.startsWith("data:")) {
+              const jsonStr = trimmed.slice(5).trim();
+              try {
+                const parsed = JSON.parse(jsonStr);
+                events.push(parsed);
+                for (const l of [...listeners]) {
+                  l(parsed);
+                }
+              } catch {}
             }
-          };
-          listeners.push(listener);
+          }
         });
-      };
 
-      const close = async () => {
-        req.destroy();
-        res.destroy();
-      };
+        const waitForEvent = (predicate: (evt: any) => boolean, timeoutMs = 3000): Promise<any> => {
+          const existing = events.find(predicate);
+          if (existing) return Promise.resolve(existing);
 
-      resolve({ res, req, events, rawChunks, waitForEvent, close });
-    });
+          return new Promise((resWait, rejWait) => {
+            const timer = setTimeout(() => {
+              rejWait(new Error("Timeout waiting for SSE event"));
+            }, timeoutMs);
+
+            const listener = (evt: any) => {
+              if (predicate(evt)) {
+                clearTimeout(timer);
+                const idx = listeners.indexOf(listener);
+                if (idx >= 0) listeners.splice(idx, 1);
+                resWait(evt);
+              }
+            };
+            listeners.push(listener);
+          });
+        };
+
+        const close = async () => {
+          req.destroy();
+          res.destroy();
+        };
+
+        resolve({ res, req, events, rawChunks, waitForEvent, close });
+      }
+    );
 
     req.on("error", (err) => {
       if ((err as any).code === "ECONNRESET") return;
@@ -96,12 +100,17 @@ function connectSse(port: number): Promise<SseClient> {
 }
 
 describe("Server-Sent Events (SSE) & Task Event Bus", () => {
+  const TEST_TOKEN = "test-sse-token-1234567890";
+  const originalAgentDir = process.env.PI_AGENT_DIR;
+  let tempAgentDir: string;
   let server: http.Server;
   let testPort: number;
   const openClients: SseClient[] = [];
 
   beforeAll(async () => {
-    server = createWebServer();
+    tempAgentDir = mkdtempSync(join(tmpdir(), "pi-sse-agent-"));
+    process.env.PI_AGENT_DIR = tempAgentDir;
+    server = createWebServer({ token: TEST_TOKEN });
     await new Promise<void>((resolve) => {
       server.listen(0, "127.0.0.1", () => {
         const addr = server.address() as any;
@@ -124,6 +133,9 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   afterAll(async () => {
     (server as any).closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (originalAgentDir === undefined) delete process.env.PI_AGENT_DIR;
+    else process.env.PI_AGENT_DIR = originalAgentDir;
+    rmSync(tempAgentDir, { recursive: true, force: true });
   });
 
   const trackClient = (client: SseClient): SseClient => {
@@ -132,12 +144,12 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   };
 
   it("should return text/event-stream headers and send init event on GET /api/events", async () => {
-    const sse = trackClient(await connectSse(testPort));
+    const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     expect(sse.res.statusCode).toBe(200);
     expect(sse.res.headers["content-type"]).toBe("text/event-stream");
     expect(sse.res.headers["cache-control"]).toBe("no-cache");
     expect(sse.res.headers["connection"]).toBe("keep-alive");
-    expect(sse.res.headers["access-control-allow-origin"]).toBe("*");
+    expect(sse.res.headers["access-control-allow-origin"]).toBeUndefined();
 
     const initEvent = await sse.waitForEvent((e) => e.type === "init");
     expect(initEvent).toBeDefined();
@@ -146,7 +158,7 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   });
 
   it("should deliver events emitted via emitTaskEvent to connected SSE client", async () => {
-    const sse = trackClient(await connectSse(testPort));
+    const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     await sse.waitForEvent((e) => e.type === "init");
 
     const testEvent = {
@@ -160,7 +172,9 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
 
     emitTaskEvent(testEvent);
 
-    const received = await sse.waitForEvent((e) => e.type === "task_started" && e.taskId === "test-task-sse-1");
+    const received = await sse.waitForEvent(
+      (e) => e.type === "task_started" && e.taskId === "test-task-sse-1"
+    );
     expect(received).toBeDefined();
     expect(received.type).toBe("task_started");
     expect(received.taskId).toBe("test-task-sse-1");
@@ -174,7 +188,9 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
       delta: "Building target 1/3...\n",
     });
 
-    const logEvent = await sse.waitForEvent((e) => e.type === "log_delta" && e.taskId === "test-task-sse-1");
+    const logEvent = await sse.waitForEvent(
+      (e) => e.type === "log_delta" && e.taskId === "test-task-sse-1"
+    );
     expect(logEvent).toBeDefined();
     expect(logEvent.delta).toBe("Building target 1/3...\n");
 
@@ -187,7 +203,9 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
       filesChanged: ["src/index.ts"],
     });
 
-    const finishEvent = await sse.waitForEvent((e) => e.type === "task_finished" && e.taskId === "test-task-sse-1");
+    const finishEvent = await sse.waitForEvent(
+      (e) => e.type === "task_finished" && e.taskId === "test-task-sse-1"
+    );
     expect(finishEvent).toBeDefined();
     expect(finishEvent.status).toBe("SUCCESS");
     expect(finishEvent.durationMs).toBe(450);
@@ -197,11 +215,11 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   it("should broadcast to multiple concurrent clients and cleanly unregister on disconnect", async () => {
     expect(taskEvents.listenerCount("task-event")).toBe(0);
 
-    const client1 = trackClient(await connectSse(testPort));
+    const client1 = trackClient(await connectSse(testPort, TEST_TOKEN));
     await client1.waitForEvent((e) => e.type === "init");
     await waitForListenerCount(1);
 
-    const client2 = trackClient(await connectSse(testPort));
+    const client2 = trackClient(await connectSse(testPort, TEST_TOKEN));
     await client2.waitForEvent((e) => e.type === "init");
     await waitForListenerCount(2);
 
@@ -228,7 +246,7 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   });
 
   it("should emit task_cancelled on cancelPiTask and forward to SSE", async () => {
-    const sse = trackClient(await connectSse(testPort));
+    const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     await sse.waitForEvent((e) => e.type === "init");
 
     const mockChild: any = { kill: () => true };
@@ -242,13 +260,15 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
     const cancelled = cancelPiTask("cancel-sse-task-99");
     expect(cancelled).toBe(true);
 
-    const cancelEvt = await sse.waitForEvent((e) => e.type === "task_cancelled" && e.taskId === "cancel-sse-task-99");
+    const cancelEvt = await sse.waitForEvent(
+      (e) => e.type === "task_cancelled" && e.taskId === "cancel-sse-task-99"
+    );
     expect(cancelEvt).toBeDefined();
     expect(cancelEvt.taskId).toBe("cancel-sse-task-99");
   });
 
   it("should stream runner lifecycle events during runPiTask execution", async () => {
-    const sse = trackClient(await connectSse(testPort));
+    const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     const testWorkspace = mkdtempSync(join(tmpdir(), "pi-sse-workspace-"));
     const mockScriptPath = join(tmpdir(), `mock-pi-sse-${Date.now()}.sh`);
 
@@ -274,11 +294,15 @@ exit 0
       expect(startedEvt.taskId).toBeDefined();
       expect(startedEvt.task).toBe("Verify SSE live streaming");
 
-      const logEvt = await sse.waitForEvent((e) => e.type === "log_delta" && e.delta.includes("SSE log stream"));
+      const logEvt = await sse.waitForEvent(
+        (e) => e.type === "log_delta" && e.delta.includes("SSE log stream")
+      );
       expect(logEvt.taskId).toBe(startedEvt.taskId);
       expect(logEvt.delta).toContain("SSE log stream");
 
-      const finishedEvt = await sse.waitForEvent((e) => e.type === "task_finished" && e.taskId === startedEvt.taskId);
+      const finishedEvt = await sse.waitForEvent(
+        (e) => e.type === "task_finished" && e.taskId === startedEvt.taskId
+      );
       expect(finishedEvt.status).toBe("SUCCESS");
       expect(typeof finishedEvt.durationMs).toBe("number");
 

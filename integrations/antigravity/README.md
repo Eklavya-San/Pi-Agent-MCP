@@ -45,8 +45,9 @@ Add the following to `~/.gemini/config/mcp_config.json`:
       "command": "node",
       "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }

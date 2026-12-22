@@ -8,7 +8,7 @@ import { createTaskWorktree, getTaskWorktreeRoot, removeTaskWorktree } from "../
 const tempDirs: string[] = [];
 
 function createRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "dsh-worktree-"));
+  const dir = mkdtempSync(join(tmpdir(), "pi-worktree-"));
   tempDirs.push(dir);
   execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
@@ -29,8 +29,11 @@ describe("task git worktrees", () => {
     const worktree = createTaskWorktree(repo, "task-123");
 
     expect(worktree.path).toBe(resolve(getTaskWorktreeRoot(repo), "task-123"));
+    expect(worktree.path).toContain(join(".pi", "worktrees", "task-123"));
     expect(existsSync(worktree.path)).toBe(true);
-    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree.path, encoding: "utf8" }).trim()).toBe(worktree.baseCommit);
+    expect(
+      execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree.path, encoding: "utf8" }).trim()
+    ).toBe(worktree.baseCommit);
 
     writeFileSync(join(worktree.path, "agent.txt"), "worker change\n");
     expect(existsSync(join(repo, "agent.txt"))).toBe(false);
@@ -38,7 +41,9 @@ describe("task git worktrees", () => {
 
     removeTaskWorktree(worktree, true);
     expect(existsSync(worktree.path)).toBe(false);
-    expect(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" })).not.toContain(worktree.path);
+    expect(
+      execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" })
+    ).not.toContain(worktree.path);
   });
 
   it("rejects traversal task ids", () => {

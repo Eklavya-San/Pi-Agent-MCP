@@ -1,6 +1,6 @@
 # Cursor Dual-Agent Rules
 
-- For complex, multi-file, or mechanical coding tasks, delegate code execution to DeepSeek Harness via the `dsh_run_task` tool.
+- For complex, multi-file, or mechanical coding tasks, delegate code execution to the Pi Coding Agent via the `pi_run_task` tool.
 - Provide clear task briefs (target files, constraints, test commands).
 - Avoid burning frontier model tokens on repetitive code generation.
-- After DSH execution, review git diffs and test results to confirm changes.
+- After Pi execution, review git diffs and test results (or call `pi_review_task`) to confirm changes.

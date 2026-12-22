@@ -1,58 +1,58 @@
-# ⚡ Pi-Agent-MCP: Zero-Cost Autonomous Dual-Agent Coding Engine
+# Pi-Agent-MCP: Autonomous Dual-Agent Coding Engine
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Node: >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-purple.svg)](https://modelcontextprotocol.io)
-[![Model Cost](https://img.shields.io/badge/Token%20Cost-%240-success.svg)](#-model-backend-configuration)
 
-> **Model Context Protocol (MCP) server connecting Google Antigravity, Claude Code, and Cursor to the Pi Coding Agent (`pi`) and DeepSeek Harness (`dsh`) for $0-cost autonomous coding, live terminal streaming, and dual-agent verification.**
+> **Model Context Protocol (MCP) server connecting Google Antigravity, Claude Code, Cursor, and Cline to the Pi Coding Agent (`pi`) for local/free-model autonomous coding, isolated git worktrees, deterministic verification, live streaming, and dual-agent review.**
 
-📖 **Looking for internal design, sequence diagrams, and folder breakdown? Read the [Architecture & System Flow Guide](./ARCHITECTURE.md).**
+**Looking for internal design, sequence diagrams, and folder breakdown? Read the [Architecture & System Flow Guide](./ARCHITECTURE.md) and [Security Model](./SECURITY.md).**
 
 ---
 
-## 🎯 The Problem & The Solution
+## The Problem & The Solution
 
-Frontier harnesses plans (claude, antigravity) are phenomenal system architects, but using them to generate hundreds of lines of repetitive boilerplate, mechanical refactors, and test iteration code is:
-1. **Expensive**: Burns significant paid API tokens.
-2. **Prone to Hallucinated Regressions**: Without an independent verification loop, self-auditing often misses edge cases.
+Frontier coding assistants are strong system architects, but using them to generate hundreds of lines of repetitive boilerplate, mechanical refactors, and iterative test fixes can be:
+1. **Expensive**: Burns paid API tokens on mechanical edits.
+2. **Prone to Self-Audit Blind Spots**: Without deterministic checks and an independent reviewer, single-pass edits can miss regressions.
 
 ### The Solution: Dual-Agent Architecture
-**Pi-Agent-MCP** turns your primary AI into a **Lead Architect** and delegates mechanical implementation to the **Pi Coding Agent** (or DeepSeek Harness) running on your local or free model cluster (FreeToken Qwen 35B, NVIDIA NIM Nemotron, Ollama, OpenRouter), followed by an independent **Reviewer Agent** before any task is marked complete.
+**Pi-Agent-MCP** turns your primary AI into a **Lead Architect** and delegates implementation to the **Pi Coding Agent (`pi`)** running against your configured local or free model backend (Ollama, self-hosted OpenAI-compatible servers, NVIDIA NIM, or OpenRouter) inside an isolated git worktree under `.pi/worktrees/<task-id>`, followed by deterministic checks and an independent **Reviewer Agent**.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User
     participant Architect as Primary AI (Antigravity / Claude / Cursor)
-    participant Worker as Agent 1: Task Completion Worker (Pi / DSH)
-    participant Cluster as Local / Free LLM (FreeToken / NIM / Ollama)
+    participant Worker as Agent 1: Pi Worker (pi_run_task)
+    participant Cluster as Model Backend (Ollama / NIM / OpenRouter / Custom)
     participant Reviewer as Agent 2: Reviewer & QA Verifier
 
     User->>Architect: "Migrate Form.tsx from MUI to shadcn"
     Note over Architect: Formulates concise intent brief.<br/>DOES NOT write replacement code.
-    Architect->>Worker: invoke_subagent / pi_run_task(brief)
-    Worker->>Cluster: Autonomous AST analysis, edits & build verification
-    Cluster-->>Worker: Modified files + git diff + build status
-    Worker-->>Architect: Completion report & git diff
-    Architect->>Reviewer: invoke_subagent(diff, brief, test_cmd)
-    Note over Reviewer: Independently inspects diff,<br/>checks regressions & re-runs test suite.
-    Reviewer-->>Architect: [CONFIRMED / APPROVED]
+    Architect->>Worker: pi_run_task(cwd, brief)
+    Worker->>Cluster: Isolated worktree (.pi/worktrees/<id>) + autonomous edits
+    Cluster-->>Worker: Modified files + git diff + verification result
+    Worker->>Reviewer: Deterministic checks passed -> pi_review_task(diff, brief)
+    Reviewer-->>Worker: APPROVED or NEEDS_REVISION (bounded retries)
+    Worker-->>Architect: Structured task result, diff & review verdict
     Architect-->>User: Delivers completed, verified task
 ```
 
 ---
 
-## ⚡ 60-Second Quickstart
+## Quickstart
 
 ### Prerequisites
-- **Node.js** &ge; 20.0.0
-- Pi CLI (`pi`) installed or configured via `PI_BIN` (or DeepSeek Harness via `dsh` / `DSH_BIN`)
-- A supported model backend: FreeToken (self-hosted Qwen 35B at $0 cost), NVIDIA NIM, Ollama, or OpenRouter.
+- **Node.js** >= 20.0.0
+- Pi CLI (`pi`) installed in `PATH` or configured via `PI_BIN`
+- A supported model backend: Local Ollama, a self-hosted OpenAI-compatible server (`freetoken` provider), NVIDIA NIM, or OpenRouter.
+
+Copy `.env.example` to see all supported environment variables and safe placeholder values.
 
 ---
 
-### Step 1: Clone and Run the 1-Command Setup
+### Step 1: Clone and Run Setup
 
 ```bash
 git clone https://github.com/Eklavya-San/dsh-agent-mcp.git
@@ -60,65 +60,70 @@ cd dsh-agent-mcp
 ./scripts/setup.sh
 ```
 
+*(Note: the GitHub repository URL still uses its original name `dsh-agent-mcp`, while the npm package and CLI are `pi-agent-mcp`.)*
+
 The installer will:
 1. Install dependencies and compile TypeScript to `build/mcp.js` and `build/web.js`.
-2. Configure CLI binaries (`pi-live`, `dsh-live`) with executable permissions.
-3. If Google Antigravity is detected, automatically install subagents (`pi-worker.md`, `reviewer-worker.md`), dual-agent rules (`AGENTS.md`), and skills (`pi-orchestration`) into `~/.gemini/config/`.
-4. Register the MCP server in `~/.gemini/config/mcp_config.json`.
-5. Announce the real-time Web UI Dashboard available at `http://127.0.0.1:7081`.
+2. Mark `bin/pi-live` and `bin/pi-stream.js` executable.
+3. If Google Antigravity is detected, install subagents (`pi-worker.md`, `reviewer-worker.md`), dual-agent rules (`AGENTS.md`), and the `pi-orchestration` skill into `~/.gemini/config/`, and remove legacy `dsh-worker.md` / `dsh-orchestration` files if present.
+4. Register the `pi-agent` MCP server in `~/.gemini/config/mcp_config.json`.
+5. Print the Web UI Dashboard URL (`http://127.0.0.1:7081`).
 
 ---
 
 ### Step 2: Configure Your AI Client
 
 #### 1. Google Antigravity
-The installer `./scripts/setup.sh` automatically installs the worker subagents and MCP registration. Simply confirm `~/.gemini/config/mcp_config.json`:
+`./scripts/setup.sh` configures `~/.gemini/config/mcp_config.json` automatically:
 
 ```json
 {
   "mcpServers": {
     "pi-agent": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/dsh-agent-mcp/build/mcp.js"],
+      "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
 }
 ```
-*(Replace `/ABSOLUTE/PATH/TO/dsh-agent-mcp` with your actual cloned path. The `dsh` server alias is also registered for backward compatibility).*
+*(Replace `/ABSOLUTE/PATH/TO/pi-agent-mcp` with your actual cloned directory path.)*
 
 #### 2. Claude Desktop / Claude Code
-- **Claude Desktop**: Add to `claude_desktop_config.json`:
+- **Claude Desktop**: Add to `claude_desktop_config.json` (template in [`integrations/claude/claude_desktop_config.json`](./integrations/claude/claude_desktop_config.json)):
   ```json
   {
     "mcpServers": {
       "pi-agent": {
         "command": "node",
-        "args": ["/ABSOLUTE/PATH/TO/dsh-agent-mcp/build/mcp.js"],
+        "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
         "env": {
-          "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-          "PI_DEFAULT_PROVIDER": "freetoken"
+          "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+          "OLLAMA_MODEL": "qwen2.5-coder:32b",
+          "PI_DEFAULT_PROVIDER": "ollama"
         }
       }
     }
   }
   ```
-- **Claude Code**: Copy [`integrations/claude/CLAUDE.md`](./integrations/claude/CLAUDE.md) to your user directory (`~/.claude/CLAUDE.md`) or into your project root.
+- **Claude Code**: Copy [`integrations/claude/CLAUDE.md`](./integrations/claude/CLAUDE.md) to `~/.claude/CLAUDE.md` or your project root.
 
 #### 3. Cursor
-Add to `.cursor/mcp.json` in your workspace or global Cursor settings:
+Add to `.cursor/mcp.json` (template in [`integrations/cursor/mcp.json`](./integrations/cursor/mcp.json)):
 ```json
 {
   "mcpServers": {
     "pi-agent": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/dsh-agent-mcp/build/mcp.js"],
+      "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
@@ -126,16 +131,17 @@ Add to `.cursor/mcp.json` in your workspace or global Cursor settings:
 ```
 
 #### 4. Cline (VS Code Extension)
-Add to `cline_mcp_settings.json`:
+Add to `cline_mcp_settings.json` (template in [`integrations/cline/cline_mcp_settings.json`](./integrations/cline/cline_mcp_settings.json)):
 ```json
 {
   "mcpServers": {
     "pi-agent": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/dsh-agent-mcp/build/mcp.js"],
+      "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
@@ -144,19 +150,18 @@ Add to `cline_mcp_settings.json`:
 
 ---
 
-## 🌐 Pi Agent MCP Web Dashboard (Port 7081)
+## Web Dashboard (Port 7081)
 
-Pi-Agent-MCP includes a high-performance, dark-mode visual web dashboard running at **`http://127.0.0.1:7081`**. It provides complete real-time observability into active Pi worker processes, execution history, provider diagnostics, and configuration without leaving your browser or IDE.
+Pi-Agent-MCP includes a dark-mode visual web dashboard bound to **`http://127.0.0.1:7081`** by default.
 
-### 🌟 Key Features
-- **Real-Time Active Worker Monitoring**: Inspect running coding workers with live elapsed timers, target workspace paths, and active task briefs.
-- **Live Terminal Streaming (SSE)**: Watch Pi agent execution in real-time via Server-Sent Events (`/api/events`) with terminal ANSI color rendering, streaming tool calls, code modifications, and subagent output.
-- **Instant 1-Click Task Cancellation ("Abort Worker")**: Instantly abort runaway or stalled worker processes via the interactive UI or `POST /api/cancel`.
-- **Dynamic Provider & Model Discovery**: Inspect and discover all configured models and providers dynamically loaded from `~/.pi/agent/models.json` and `~/.pi/agent/settings.json` (FreeToken Qwen 35B, NVIDIA NIM Nemotron, Ollama, OpenRouter).
-- **Interactive Provider Diagnostics**: Benchmark latency and validate endpoint reachability directly from the UI (`POST /api/test-provider`).
+### Key Features
+- **Active Worker Monitoring & History**: Inspect running workers and persisted task history loaded from `~/.pi-agent-mcp/tasks.json` (configurable via `PI_TASK_STORE`).
+- **Live Terminal Streaming (SSE)**: Watch task lifecycle and log deltas in real time via `/api/events`.
+- **1-Click Task Cancellation**: Abort active workers via the UI or `POST /api/cancel`.
+- **Dynamic Provider & Model Discovery**: Read and update `~/.pi/agent/models.json` and `~/.pi/agent/settings.json` without exposing API keys in public endpoints.
+- **Provider Diagnostics**: Check endpoint reachability and latency via `POST /api/test-provider` and `GET /api/doctor`.
 
-### 🚀 Starting the Web Dashboard
-You can launch the Web Dashboard in multiple ways:
+### Starting the Web Dashboard
 
 ```bash
 # Start directly from CLI:
@@ -166,116 +171,105 @@ npm run web
 node build/web.js --port 7081
 ```
 
-Alternatively, manage the dashboard programmatically via MCP tools:
-- `pi_web_start` (or `dsh_web_start`) — Spawns the Web Dashboard as a background daemon process.
-- `pi_web_status` (or `dsh_web_status`) — Checks whether the dashboard is running, port, PID, and active task count.
-- `pi_web_stop` (or `dsh_web_stop`) — Safely shuts down the dashboard daemon process.
+Or manage it via MCP tools:
+- `pi_web_start` — Spawns the Web Dashboard as a background daemon process.
+- `pi_web_status` — Checks running status, port, PID, and active task count.
+- `pi_web_stop` — Terminates the dashboard daemon process.
 
-### 🔌 REST & Event API Endpoints
-The companion server exposes a native, lightweight HTTP REST and Server-Sent Events API on port 7081:
+### REST & Event API Endpoints
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Obsidian dark-mode SPA dashboard (HTML/CSS/JS). |
-| `GET` | `/api/status` | Current server status, port, uptime, and active task count. |
-| `GET` | `/api/config` | Discovered providers and models from `~/.pi/agent/models.json` and `settings.json`. |
-| `GET` | `/api/doctor` | Comprehensive system health check, binary info, and provider latency benchmarks. |
-| `GET` | `/api/events` | Real-time Server-Sent Events (SSE) stream (`worker_output`, `task_started`, `task_finished`, `task_cancelled`). |
+| `GET` | `/api/status` | Server status, host, port, uptime, active tasks, and recent persisted task history. |
+| `GET` | `/api/tasks` | Persisted task history (`?limit=50`, capped at 100). |
+| `GET` | `/api/config` | Public provider/model config from `~/.pi/agent/` (API keys stripped). |
+| `POST` | `/api/config` | Updates default provider/model or saves provider configuration. |
+| `GET` | `/api/doctor` | System health check, `pi` binary info, and provider reachability. |
+| `GET` | `/api/events` | Server-Sent Events (SSE) stream for live task lifecycle and log events. |
 | `POST` | `/api/cancel` | Terminates an active worker process by `taskId` (`{ "taskId": "..." }`). |
-| `POST` | `/api/test-provider` | Tests and benchmarks reachability for a specific provider (`{ "providerId": "..." }`). |
+| `POST` | `/api/test-provider` | Tests reachability and latency for a provider URL (`{ "url": "..." }`). |
+
+See [SECURITY.md](./SECURITY.md) for `PI_WEB_HOST` and `PI_WEB_TOKEN` guidance.
 
 ---
 
-## ⚙️ Model Backend Configuration
+## Model Backend Configuration
 
-Pi Coding Agent and DSH read model provider configurations dynamically from `~/.pi/agent/models.json` and `~/.dsh/settings.yaml`. You can configure any OpenAI-compatible provider:
+Pi-Agent-MCP reads dynamic provider configurations from `~/.pi/agent/models.json` and `~/.pi/agent/settings.json`, plus environment variables documented in [`.env.example`](./.env.example).
 
-### Option A: FreeToken Cluster (Recommended $0-Cost Default)
-Set the environment variables in your MCP configuration:
+### Option A: Local Ollama (Default)
 ```json
 "env": {
-  "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
+  "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+  "OLLAMA_MODEL": "qwen2.5-coder:32b",
+  "PI_DEFAULT_PROVIDER": "ollama"
+}
+```
+
+### Option B: Self-Hosted OpenAI-Compatible Server (`freetoken`)
+No private endpoint is embedded in runtime defaults. Supply your own URL, model, and optional key:
+```json
+"env": {
+  "FREETOKEN_BASE_URL": "https://your-model-server.example.com/v1",
+  "FREETOKEN_MODEL": "your-model-id",
+  "FREETOKEN_API_KEY": "your-api-key",
   "PI_DEFAULT_PROVIDER": "freetoken"
 }
 ```
 
-### Option B: Local / Remote Ollama
-```json
-"env": {
-  "OLLAMA_BASE_URL": "http://localhost:11434/v1",
-  "PI_DEFAULT_PROVIDER": "ollama"
-}
-```
-Or in `~/.pi/agent/models.json`:
-```json
-{
-  "providers": [
-    {
-      "id": "ollama",
-      "baseUrl": "http://localhost:11434/v1",
-      "model": "qwen2.5-coder:32b"
-    }
-  ]
-}
-```
-
 ### Option C: NVIDIA NIM
-Set `NVIDIA_API_KEY` in your environment or MCP config. Pi Agent connects to `https://integrate.api.nvidia.com/v1` targeting `nvidia/nemotron-3.5-lightning-30b-a3b`.
+Set `NVIDIA_NIM_API_KEY` (default endpoint: `https://integrate.api.nvidia.com/v1`, default model: `nvidia/nemotron-3.5-lightning-30b-a3b`).
 
 ### Option D: OpenRouter
-Set `OPENROUTER_API_KEY` in your environment. Pi Agent connects to `https://openrouter.ai/api/v1` targeting `qwen/qwen3-coder`.
+Set `OPENROUTER_API_KEY` (default endpoint: `https://openrouter.ai/api/v1`, default model: `qwen/qwen3-coder`).
 
 ---
 
-## 🔧 Binary Resolution
+## Binary Resolution
 
-`pi-agent-mcp` resolves the agent executable in the following priority order:
-1. **Explicit `PI_BIN` environment variable**: If you have a custom Pi binary or wrapper, set `PI_BIN="/path/to/pi"`.
-2. **System `PATH`**: Resolves `which pi` automatically.
-3. **DeepSeek Harness Fallback**: If Pi CLI is absent and DSH is installed, falls back seamlessly to `dsh` (or `DSH_BIN` / `npx -y @deepseek-ai/dsh`).
+`pi-agent-mcp` resolves the Pi executable in this order:
+1. **Explicit `PI_BIN` environment variable**: Points to a custom `pi` binary or wrapper.
+2. **System `PATH`**: Resolves `which pi`.
 
-To verify your environment anytime:
+Verify your environment anytime with:
 ```bash
 npm run doctor
 ```
 
 ---
 
-## 🛠️ MCP Tools Exposed
+## MCP Tools Exposed
 
-| Tool | Alias | Description |
+| Tool | Deprecated Alias | Description |
 | :--- | :--- | :--- |
-| `pi_run_task` | `dsh_run_task` | Dispatches an autonomous coding task to the Pi Coding Agent in headless mode with multi-repo git diff calculation and $0 front-end token burn. |
-| `pi_doctor` | `dsh_doctor` | Comprehensive health check inspecting Pi binary installation and testing endpoint latency across all configured providers. |
-| `pi_list_providers` | — | Lists configured inference providers (FreeToken, NVIDIA NIM, Ollama, OpenRouter) with default models and base URLs. |
-| `pi_cancel_task` | `dsh_cancel_task` | Instantly aborts an active coding worker process by `taskId`. |
-| `pi_list_active_tasks` | `dsh_list_active_tasks` | Lists currently active coding tasks with elapsed execution time and target workspace. |
-| `pi_review_task` | `dsh_review_task` | Independent QA verification tool that audits git diffs, executes test suites, and evaluates architectural intent compliance. |
-| `pi_web_start` | `dsh_web_start` | Starts the Pi Agent Web UI companion dashboard as a detached background daemon (`http://127.0.0.1:7081`). |
-| `pi_web_status` | `dsh_web_status` | Checks if the Web UI companion dashboard is running, port number, PID, and active task count. |
-| `pi_web_stop` | `dsh_web_stop` | Safely terminates the running Web UI companion dashboard daemon process. |
+| `pi_run_task` | `dsh_run_task` | Dispatches an autonomous coding task to `pi` inside an isolated `.pi/worktrees/<task-id>` worktree with verification, bounded retries, and review. |
+| `pi_doctor` | `dsh_doctor` | Checks `pi` binary installation and tests endpoint reachability across configured providers. |
+| `pi_list_providers` | — | Lists configured inference providers (without exposing API keys) with default models and base URLs. |
+| `pi_cancel_task` | `dsh_cancel_task` | Terminates an active coding worker process by `taskId`. |
+| `pi_list_active_tasks` | `dsh_list_active_tasks` | Lists currently active coding tasks with elapsed execution time and workspace path. |
+| `pi_review_task` | `dsh_review_task` | Independent QA review tool that runs deterministic checks and requests structured JSON verdict approval (fail-closed). |
+| `pi_web_start` | `dsh_web_start` | Starts the Web UI dashboard as a detached background daemon (`http://127.0.0.1:7081`). |
+| `pi_web_status` | `dsh_web_status` | Checks whether the Web UI dashboard is running, port, PID, and active task count. |
+| `pi_web_stop` | `dsh_web_stop` | Stops the running Web UI dashboard daemon process. |
+
+> **Deprecation notice:** The `dsh_*` tool names and legacy `Dsh*` TypeScript aliases are kept for backward compatibility during this release and will be removed in the next release. Migrate configs and prompts to `pi_*`.
 
 ---
 
-## 💻 CLI Companions: `pi-live` & `dsh-live`
+## CLI Companion: `pi-live`
 
-For interactive or visible streaming directly in your integrated terminal:
+For visible streaming directly in your integrated terminal:
 
 ```bash
-# Stream live thinking tokens, tool calls, and syntax-highlighted markdown with Pi:
 ./bin/pi-live --cwd "/path/to/project" "Refactor auth middleware to use JWT and verify with npm test"
-
-# Or with DeepSeek Harness:
-./bin/dsh-live --cwd "/path/to/project" "Refactor auth middleware to use JWT and verify with npm test"
 ```
 
 ---
 
-## 📋 The Architect Prompting Doctrine
+## The Architect Prompting Doctrine
 
-To maximize autonomous reasoning and eliminate token waste, follow this simple protocol:
-
-### ❌ BANNED (Micromanaging / Burning Paid Tokens)
+### Avoid (Micromanaging / Burning Paid Tokens)
 ```text
 Replace lines 135-255 of Form.tsx with:
 <Dialog open={open}>
@@ -283,7 +277,7 @@ Replace lines 135-255 of Form.tsx with:
 </Dialog>
 ```
 
-### ✅ REQUIRED (High-Level Intent Brief)
+### Prefer (High-Level Intent Brief)
 ```text
 Task for src/components/Form.tsx:
 1. Migrate the component modal and selects from MUI to shadcn/ui.
@@ -294,16 +288,27 @@ Task for src/components/Form.tsx:
 
 ---
 
-## 📦 Ready-to-Use Integrations
+## Ready-to-Use Integrations
 
-This repository includes copy-paste templates in the [`integrations/`](./integrations) folder:
-- **`integrations/antigravity/`**: Subagent definitions (`dsh-worker.md`, `reviewer-worker.md`), dual-agent rules, and [setup guide](./integrations/antigravity/README.md).
-- **`integrations/claude/`**: `CLAUDE.md` and desktop config.
+Copy-paste templates live in [`integrations/`](./integrations):
+- **`integrations/antigravity/`**: Subagent definitions (`pi-worker.md`, `reviewer-worker.md`), dual-agent rules, `pi-orchestration` skill, and [setup guide](./integrations/antigravity/README.md).
+- **`integrations/claude/`**: `CLAUDE.md` and `claude_desktop_config.json`.
 - **`integrations/cursor/`**: `.cursorrules` and `mcp.json`.
 - **`integrations/cline/`**: `cline_mcp_settings.json`.
 
 ---
 
-## 📄 License
+## Development
+
+```bash
+npm run build         # Compile TypeScript to build/
+npm run lint          # Run ESLint across src/ and tests/
+npm run format:check  # Check Prettier formatting
+npm test              # Run Vitest test suite
+```
+
+---
+
+## License
 
 MIT &copy; 2026 [Eklavya](https://github.com/Eklavya-San)
