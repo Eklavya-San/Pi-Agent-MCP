@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  findBinaryInPath,
   resolvePiBinary,
   checkPiInstalled,
   resetPiBinaryCache,
@@ -55,6 +59,20 @@ describe("Pi Binary Resolution", () => {
     const first = resolvePiBinary();
     const second = resolvePiBinary();
     expect(first).toBe(second);
+  });
+
+  it("should resolve binaries cross-platform via findBinaryInPath", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-path-test-"));
+    try {
+      const binName = process.platform === "win32" ? "pi.cmd" : "pi";
+      const fullPath = join(dir, binName);
+      writeFileSync(fullPath, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+      if (process.platform !== "win32") chmodSync(fullPath, 0o755);
+      expect(findBinaryInPath("pi", dir, ".EXE;.CMD;.BAT")).toBe(fullPath);
+      expect(findBinaryInPath("missing-bin", dir, ".EXE;.CMD;.BAT")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("should provide backward-compatible resolveDshCommand and checkDshInstalled stubs", () => {

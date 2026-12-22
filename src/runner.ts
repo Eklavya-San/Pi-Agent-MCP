@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "child_process";
-import { isAbsolute, join, relative, resolve } from "path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   snapshotGit,
   diffWorkerChanges,
@@ -11,13 +12,26 @@ import {
 import { cleanupTaskWorktree, createTaskWorktree, type WorktreeInfo } from "./worktree.js";
 import { resolvePiBinary } from "./pi-bin.js";
 import { resolveProvider } from "./providers.js";
-import { upsertTask, recoverInterruptedTasks } from "./task-store.js";
+import { upsertTask, sweepStaleResources } from "./task-store.js";
 import { runVerificationPipeline } from "./verify.js";
 import { runPiReview } from "./review.js";
 import { sanitizedEnvironment } from "./security.js";
 import { resolveSandboxInvocation } from "./sandbox.js";
-import type { DshTaskOptions, DshTaskResult, PiTaskOptions, PiTaskResult } from "./types.js";
+import { loadRepoConfig } from "./repo-config.js";
+import type {
+  DshTaskOptions,
+  DshTaskResult,
+  PiLimitExceeded,
+  PiTaskOptions,
+  PiTaskResult,
+} from "./types.js";
 import { emitTaskEvent } from "./web.js";
+
+const DEFAULT_TIMEOUT_MS = 1_800_000; // 30 minutes
+const MAX_TIMEOUT_MS = 7_200_000; // 2 hours
+const DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024; // 2 MiB
+const DEFAULT_MAX_TOKENS_ESTIMATE = 250_000;
+
 export interface ActiveTaskRecord {
   child: ChildProcess;
   cwd: string;
@@ -25,21 +39,30 @@ export interface ActiveTaskRecord {
   startTime: number;
   worktree?: WorktreeInfo;
 }
+
 const activeTasks = new Map<string, ActiveTaskRecord>();
 const taskBaselines = new Map<string, GitSnapshot>();
 let recovered = false;
+
 function ensureRecovered(): void {
   if (!recovered) {
-    recoverInterruptedTasks();
+    sweepStaleResources();
     recovered = true;
   }
 }
+
+export function resetRecoveryState(): void {
+  recovered = false;
+}
+
 export function registerActiveTask(taskId: string, record: ActiveTaskRecord): void {
   activeTasks.set(taskId, record);
 }
+
 export function unregisterActiveTask(taskId: string): void {
   activeTasks.delete(taskId);
 }
+
 export function listActiveTasks(): Array<{
   taskId: string;
   cwd: string;
@@ -55,16 +78,30 @@ export function listActiveTasks(): Array<{
     runningSec: Math.floor((now - record.startTime) / 1000),
   }));
 }
+
+function killChildProcess(child: ChildProcess): void {
+  try {
+    child.kill("SIGTERM");
+    const killer = setTimeout(() => {
+      try {
+        if (!child.killed) child.kill("SIGKILL");
+      } catch {}
+    }, 3000);
+    killer.unref();
+  } catch {}
+}
+
 export function cancelPiTask(taskId: string): boolean {
   const record = activeTasks.get(taskId);
   if (!record) return false;
   try {
     record.child.kill("SIGTERM");
-    setTimeout(() => {
+    const killer = setTimeout(() => {
       try {
         if (!record.child.killed) record.child.kill("SIGKILL");
       } catch {}
     }, 1000);
+    killer.unref();
     activeTasks.delete(taskId);
     taskBaselines.delete(taskId);
     upsertTask({
@@ -86,8 +123,10 @@ export function cancelPiTask(taskId: string): boolean {
     return false;
   }
 }
+
 /** @deprecated Use `cancelPiTask`. Will be removed in the next release. */
 export const cancelDshTask = cancelPiTask;
+
 function validateWorkspace(cwd: string): string {
   if (!isAbsolute(cwd)) throw new Error("Workspace path must be absolute");
   const resolved = resolve(cwd);
@@ -106,6 +145,7 @@ function validateWorkspace(cwd: string): string {
     throw new Error(`Workspace is outside the configured allowlist: ${resolved}`);
   return resolved;
 }
+
 export function buildPiRunnerEnv(
   options: PiTaskOptions & { endpoint?: string; apiKey?: string }
 ): NodeJS.ProcessEnv {
@@ -122,14 +162,68 @@ export function buildPiRunnerEnv(
   }
   return env;
 }
+
 export const buildRunnerEnv = buildPiRunnerEnv;
+
+function estimateTokensFromChars(chars: number): number {
+  return Math.ceil(Math.max(0, chars) / 4);
+}
+
+function resolvePositiveInt(
+  value: number | undefined,
+  envVal: string | undefined,
+  fallback: number
+): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value);
+  const parsed = parseInt(envVal || "", 10);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return fallback;
+}
+
+function buildSpawnInvocation(
+  piBin: string,
+  piArgs: string[],
+  childEnv: NodeJS.ProcessEnv,
+  agentCwd: string
+): { command: string; args: string[]; env: NodeJS.ProcessEnv; shell: boolean } {
+  const invocation = resolveSandboxInvocation(piBin, piArgs, childEnv, agentCwd);
+  if (invocation.mode === "none" && /\.(mjs|cjs|js)$/i.test(invocation.command)) {
+    return {
+      command: process.execPath,
+      args: [invocation.command, ...invocation.args],
+      env: invocation.env,
+      shell: false,
+    };
+  }
+  const useShell =
+    invocation.mode === "none" &&
+    process.platform === "win32" &&
+    /\.(cmd|bat)$/i.test(invocation.command);
+  return {
+    command: invocation.command,
+    args: invocation.args,
+    env: invocation.env,
+    shell: useShell,
+  };
+}
+
+interface ExecuteOnceContext {
+  taskId: string;
+  taskText: string;
+  iteration: number;
+  remainingMs: number;
+  maxOutputBytes: number;
+  maxTokensEstimate: number;
+  priorOutputBytes: number;
+  priorPromptAndOutputChars: number;
+}
+
 async function executeOnce(
   options: PiTaskOptions,
-  taskId: string,
-  taskText: string,
-  iteration: number
-): Promise<PiTaskResult> {
-  const { cwd, timeoutMs = 1800000 } = options;
+  ctx: ExecuteOnceContext
+): Promise<PiTaskResult & { worktreePath?: string }> {
+  const { cwd } = options;
+  const { taskId, taskText, iteration, remainingMs, maxOutputBytes, maxTokensEstimate } = ctx;
   const startTime = Date.now();
   const providerConfig = resolveProvider(options.provider);
   const effectiveModel = options.model
@@ -143,7 +237,7 @@ async function executeOnce(
   let agentCwd = cwd;
   if (repositoryRoot) {
     worktree = createTaskWorktree(repositoryRoot, taskId);
-    const cwdRelativeToRoot = relative(repositoryRoot, cwd);
+    const cwdRelativeToRoot = relative(realpathSync(repositoryRoot), realpathSync(cwd));
     agentCwd = cwdRelativeToRoot ? join(worktree.path, cwdRelativeToRoot) : worktree.path;
   }
   const repos = findGitRepositories(agentCwd);
@@ -164,11 +258,17 @@ async function executeOnce(
     changedFiles: [],
   });
   emitTaskEvent({ type: "task_running", taskId, iteration, cwd: agentCwd, model: effectiveModel });
-  return new Promise<PiTaskResult>((resolveResult) => {
+
+  return new Promise<PiTaskResult & { worktreePath?: string }>((resolveResult) => {
     let stdout = "";
     let stderr = "";
+    let outputBytes = 0;
+    let promptAndOutputChars = ctx.priorPromptAndOutputChars + taskText.length;
     let timedOut = false;
+    let limitExceeded: PiLimitExceeded | undefined;
+    let limitError: string | undefined;
     let settled = false;
+
     const finish = (
       status: "SUCCESS" | "FAILED" | "TIMED_OUT",
       code: number | null,
@@ -178,13 +278,19 @@ async function executeOnce(
       settled = true;
       unregisterActiveTask(taskId);
       const durationMs = Date.now() - startTime;
+      const totalOutputBytes = ctx.priorOutputBytes + outputBytes;
+      const estimatedTokens = estimateTokensFromChars(promptAndOutputChars);
       const d = diffWorkerChanges(agentCwd, beforeSnapshot);
-      const verification = runVerificationPipeline(agentCwd);
+      const verification =
+        limitExceeded || status === "TIMED_OUT"
+          ? { passed: false, checks: [] }
+          : runVerificationPipeline(agentCwd);
       const finalStatus = status === "SUCCESS" && !verification.passed ? "FAILED" : status;
       const finalError =
-        finalStatus === "FAILED" && status === "SUCCESS"
+        limitError ||
+        (finalStatus === "FAILED" && status === "SUCCESS"
           ? "Deterministic verification failed"
-          : error;
+          : error);
       emitTaskEvent({ type: "task_verifying", taskId, iteration, verification });
       emitTaskEvent({
         type: "task_finished",
@@ -210,6 +316,8 @@ async function executeOnce(
         retryCount: Math.max(0, iteration - 1),
         changedFiles: d.filesChanged,
         error: finalError,
+        totalOutputBytes,
+        estimatedTokens,
       });
       if (worktree && finalStatus !== "SUCCESS") {
         try {
@@ -229,15 +337,21 @@ async function executeOnce(
         error: finalError,
         verification,
         iteration,
+        totalOutputBytes,
+        estimatedTokens,
+        ...(limitExceeded ? { limitExceeded } : {}),
+        worktreePath: worktree?.path,
       });
     };
+
     try {
       const piBin = resolvePiBinary() || "pi";
       const piArgs = ["--print", "--no-session", "--model", effectiveModel, taskText];
-      const invocation = resolveSandboxInvocation(piBin, piArgs, childEnv, agentCwd);
-      const child = spawn(invocation.command, invocation.args, {
+      const spawnSpec = buildSpawnInvocation(piBin, piArgs, childEnv, agentCwd);
+      const child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd: agentCwd,
-        env: invocation.env,
+        env: spawnSpec.env,
+        shell: spawnSpec.shell,
         stdio: ["ignore", "pipe", "pipe"],
       });
       registerActiveTask(taskId, { child, cwd: agentCwd, task: taskText, startTime, worktree });
@@ -250,32 +364,60 @@ async function executeOnce(
         model: effectiveModel,
         startTime,
       });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          child.kill("SIGTERM");
-          setTimeout(() => {
-            try {
-              if (!child.killed) child.kill("SIGKILL");
-            } catch {}
-          }, 3000);
-        } catch {}
-      }, timeoutMs);
-      child.stdout.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf-8");
-        emitTaskEvent({ type: "log_delta", taskId, delta: chunk.toString("utf-8") });
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf-8");
-        emitTaskEvent({ type: "log_delta", taskId, delta: chunk.toString("utf-8") });
-      });
+
+      const timer = setTimeout(
+        () => {
+          timedOut = true;
+          limitExceeded = "TIMEOUT";
+          limitError = `Task exceeded wall-clock timeout (${remainingMs}ms)`;
+          killChildProcess(child);
+        },
+        Math.max(100, remainingMs)
+      );
+
+      const onOutput = (chunk: Buffer, target: "stdout" | "stderr") => {
+        const text = chunk.toString("utf-8");
+        outputBytes += chunk.byteLength;
+        promptAndOutputChars += text.length;
+
+        if (!limitExceeded) {
+          if (ctx.priorOutputBytes + outputBytes > maxOutputBytes) {
+            limitExceeded = "OUTPUT_BYTES";
+            limitError = `Task output exceeded limit (${maxOutputBytes} bytes)`;
+            killChildProcess(child);
+            return;
+          }
+          if (estimateTokensFromChars(promptAndOutputChars) > maxTokensEstimate) {
+            limitExceeded = "TOKENS_ESTIMATE";
+            limitError = `Task exceeded estimated token budget (${maxTokensEstimate} tokens)`;
+            killChildProcess(child);
+            return;
+          }
+        } else {
+          return;
+        }
+
+        if (target === "stdout") stdout += text;
+        else stderr += text;
+        emitTaskEvent({ type: "log_delta", taskId, delta: text });
+      };
+
+      child.stdout.on("data", (chunk: Buffer) => onOutput(chunk, "stdout"));
+      child.stderr.on("data", (chunk: Buffer) => onOutput(chunk, "stderr"));
+
       child.on("close", (code) => {
         clearTimeout(timer);
-        finish(
-          timedOut ? "TIMED_OUT" : code === 0 ? "SUCCESS" : "FAILED",
-          code,
-          code !== 0 ? stderr.trim() || `Process exited with code ${code}` : undefined
-        );
+        if (timedOut) {
+          finish("TIMED_OUT", code, limitError);
+        } else if (limitExceeded) {
+          finish("FAILED", code, limitError);
+        } else {
+          finish(
+            code === 0 ? "SUCCESS" : "FAILED",
+            code,
+            code !== 0 ? stderr.trim() || `Process exited with code ${code}` : undefined
+          );
+        }
       });
       child.on("error", (err) => {
         clearTimeout(timer);
@@ -286,37 +428,100 @@ async function executeOnce(
     }
   });
 }
+
 export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
   ensureRecovered();
   const cwd = validateWorkspace(options.cwd);
+  const repoConfig = loadRepoConfig(cwd);
+
   const configuredIterations =
-    options.maxIterations ?? parseInt(process.env.PI_MAX_ITERATIONS || "1", 10);
+    options.maxIterations ??
+    repoConfig?.maxIterations ??
+    parseInt(process.env.PI_MAX_ITERATIONS || "1", 10);
   const maxIterations = Math.max(1, Math.min(configuredIterations || 1, 3));
-  const taskId = `pi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const configuredTimeoutMs = resolvePositiveInt(
+    options.timeoutMs ?? repoConfig?.timeoutMs,
+    process.env.PI_MAX_TASK_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MS
+  );
+  const totalTimeoutMs = Math.min(configuredTimeoutMs, MAX_TIMEOUT_MS);
+  const maxOutputBytes = resolvePositiveInt(
+    options.maxOutputBytes ?? repoConfig?.maxOutputBytes,
+    process.env.PI_MAX_OUTPUT_BYTES,
+    DEFAULT_MAX_OUTPUT_BYTES
+  );
+  const maxTokensEstimate = resolvePositiveInt(
+    options.maxTokensEstimate ?? repoConfig?.maxTokensEstimate,
+    process.env.PI_MAX_TASK_TOKENS,
+    DEFAULT_MAX_TOKENS_ESTIMATE
+  );
+
+  const taskStartTime = Date.now();
+  const deadlineAt = taskStartTime + totalTimeoutMs;
+  const taskId = `pi-${taskStartTime.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   let prompt = options.task;
-  let result: PiTaskResult | undefined;
+  let totalOutputBytes = 0;
+  let totalChars = 0;
+  let result: (PiTaskResult & { worktreePath?: string }) | undefined;
+
   try {
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
-      result = await executeOnce({ ...options, cwd }, taskId, prompt, iteration);
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        if (result) {
+          result.status = "TIMED_OUT";
+          result.limitExceeded = "TIMEOUT";
+          result.error = `Task exceeded wall-clock timeout (${totalTimeoutMs}ms)`;
+        }
+        break;
+      }
+
+      result = await executeOnce(
+        { ...options, cwd },
+        {
+          taskId,
+          taskText: prompt,
+          iteration,
+          remainingMs,
+          maxOutputBytes,
+          maxTokensEstimate,
+          priorOutputBytes: totalOutputBytes,
+          priorPromptAndOutputChars: totalChars,
+        }
+      );
+      totalOutputBytes = result.totalOutputBytes ?? totalOutputBytes;
+      totalChars = (result.estimatedTokens ?? 0) * 4;
+
+      if (result.limitExceeded) {
+        taskBaselines.delete(taskId);
+        return result;
+      }
+
       if (result.status === "SUCCESS" && result.verification?.passed) {
         upsertTask({
           id: taskId,
           status: "REVIEWING",
           task: options.task,
           cwd,
-          createdAt: Date.now(),
+          worktree: result.worktreePath,
+          createdAt: taskStartTime,
           retryCount: iteration - 1,
           changedFiles: result.filesChanged,
+          totalOutputBytes,
+          estimatedTokens: result.estimatedTokens,
         });
         emitTaskEvent({ type: "task_reviewing", taskId, iteration });
+        // Verification already ran against the isolated worktree inside executeOnce().
         const review = await runPiReview({
-          cwd: result.cwd,
+          cwd: result.worktreePath || result.cwd,
           brief: options.task,
           diff: result.rawDiff,
           provider: options.provider,
           model: options.model,
           endpoint: options.endpoint,
           apiKey: options.apiKey,
+          skipVerification: true,
         });
         result.review = review;
         if (review.verdict === "APPROVED") {
@@ -325,10 +530,13 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
             status: "APPROVED",
             task: options.task,
             cwd,
+            worktree: result.worktreePath,
             finishedAt: Date.now(),
             retryCount: iteration - 1,
             changedFiles: result.filesChanged,
             reviewStatus: "APPROVED",
+            totalOutputBytes,
+            estimatedTokens: result.estimatedTokens,
           });
           taskBaselines.delete(taskId);
           return result;
@@ -338,11 +546,14 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
           status: "NEEDS_REVISION",
           task: options.task,
           cwd,
+          worktree: result.worktreePath,
           finishedAt: Date.now(),
           retryCount: iteration - 1,
           changedFiles: result.filesChanged,
           reviewStatus: "NEEDS_REVISION",
           error: review.summary,
+          totalOutputBytes,
+          estimatedTokens: result.estimatedTokens,
         });
         if (iteration >= maxIterations) {
           result.status = "FAILED";
@@ -362,6 +573,7 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
         });
         continue;
       }
+
       if (iteration < maxIterations) {
         const failures =
           result.verification?.checks
@@ -386,6 +598,7 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
     throw error;
   }
 }
+
 /** @deprecated Use `runPiTask`. Will be removed in the next release. */
 export async function runDshTask(options: DshTaskOptions): Promise<DshTaskResult & PiTaskResult> {
   const piResult = await runPiTask({

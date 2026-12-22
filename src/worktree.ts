@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -9,7 +10,9 @@ export interface WorktreeInfo {
   baseCommit: string;
   createdAt: number;
 }
+
 const WORKTREE_DIR = ".pi/worktrees";
+
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
@@ -17,10 +20,16 @@ function git(cwd: string, args: string[]): string {
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
+
 function validateTaskId(taskId: string): void {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(taskId))
     throw new Error("Invalid task id for worktree path");
 }
+
+function repoShortHash(repositoryRoot: string): string {
+  return createHash("sha256").update(resolve(repositoryRoot)).digest("hex").slice(0, 8);
+}
+
 function ensureExcluded(root: string): void {
   const exclude = join(root, ".git", "info", "exclude");
   mkdirSync(dirname(exclude), { recursive: true });
@@ -34,6 +43,19 @@ function ensureExcluded(root: string): void {
     );
 }
 
+export function getTaskWorktreeRoot(repositoryRoot: string): string {
+  const externalRoot = (process.env.PI_WORKTREE_ROOT || "").trim();
+  if (externalRoot) {
+    return resolve(externalRoot, repoShortHash(repositoryRoot));
+  }
+  return resolve(repositoryRoot, WORKTREE_DIR);
+}
+
+function isWithinDirectory(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return Boolean(rel && !rel.startsWith("..") && !isAbsolute(rel));
+}
+
 export function createTaskWorktree(repositoryRoot: string, taskId: string): WorktreeInfo {
   validateTaskId(taskId);
   const requestedRoot = resolve(repositoryRoot);
@@ -42,15 +64,25 @@ export function createTaskWorktree(repositoryRoot: string, taskId: string): Work
   if (resolvedRoot !== root)
     throw new Error(`Worktree repository root must be the requested repository: ${requestedRoot}`);
   const baseCommit = git(root, ["rev-parse", "HEAD"]);
-  const worktreeRoot = resolve(requestedRoot, WORKTREE_DIR);
+  const worktreeRoot = getTaskWorktreeRoot(requestedRoot);
   const worktreePath = resolve(worktreeRoot, taskId);
-  const rel = relative(worktreeRoot, worktreePath);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("Invalid worktree path");
+  if (!isWithinDirectory(worktreeRoot, worktreePath)) throw new Error("Invalid worktree path");
+
   if (existsSync(worktreePath)) {
     try {
+      const normalizedTarget = realpathSync(worktreePath).toLowerCase();
       const registered = git(root, ["worktree", "list", "--porcelain"])
-        .split(/\n\n/)
-        .some((entry) => entry.split(/\r?\n/)[0] === `worktree ${realpathSync(worktreePath)}`);
+        .split(/\r?\n\r?\n/)
+        .some((entry) => {
+          const firstLine = entry.split(/\r?\n/)[0] || "";
+          if (!firstLine.startsWith("worktree ")) return false;
+          const listedPath = firstLine.slice("worktree ".length).trim();
+          try {
+            return realpathSync(listedPath).toLowerCase() === normalizedTarget;
+          } catch {
+            return resolve(listedPath).toLowerCase() === resolve(worktreePath).toLowerCase();
+          }
+        });
       if (!registered) throw new Error("Worktree path exists but is not a registered Git worktree");
       return {
         taskId,
@@ -63,10 +95,15 @@ export function createTaskWorktree(repositoryRoot: string, taskId: string): Work
       throw error instanceof Error ? error : new Error(String(error));
     }
   }
-  ensureExcluded(root);
+
+  if (!process.env.PI_WORKTREE_ROOT) ensureExcluded(root);
   mkdirSync(dirname(worktreePath), { recursive: true });
+  const addArgs =
+    process.platform === "win32"
+      ? ["-c", "core.longpaths=true", "worktree", "add", "--detach", worktreePath, baseCommit]
+      : ["worktree", "add", "--detach", worktreePath, baseCommit];
   try {
-    execFileSync("git", ["worktree", "add", "--detach", worktreePath, baseCommit], {
+    execFileSync("git", addArgs, {
       cwd: root,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -87,7 +124,7 @@ export function createTaskWorktree(repositoryRoot: string, taskId: string): Work
 export function removeTaskWorktree(info: WorktreeInfo, force = false): void {
   const root = resolve(info.repositoryRoot);
   const path = resolve(info.path);
-  const expectedRoot = resolve(root, WORKTREE_DIR);
+  const expectedRoot = getTaskWorktreeRoot(root);
   const rel = relative(expectedRoot, path);
   if (!rel || rel.startsWith("..") || isAbsolute(rel) || rel !== info.taskId)
     throw new Error("Refusing to remove worktree outside the task worktree directory");
@@ -105,9 +142,7 @@ export function removeTaskWorktree(info: WorktreeInfo, force = false): void {
     } catch {}
   }
 }
+
 export function cleanupTaskWorktree(info: WorktreeInfo, preserve = false): void {
   if (!preserve) removeTaskWorktree(info, true);
-}
-export function getTaskWorktreeRoot(repositoryRoot: string): string {
-  return resolve(repositoryRoot, WORKTREE_DIR);
 }

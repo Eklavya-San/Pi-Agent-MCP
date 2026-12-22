@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import http from "http";
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, unlinkSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createWebServer, emitTaskEvent, taskEvents } from "../src/web.js";
@@ -270,18 +270,13 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
   it("should stream runner lifecycle events during runPiTask execution", async () => {
     const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     const testWorkspace = mkdtempSync(join(tmpdir(), "pi-sse-workspace-"));
-    const mockScriptPath = join(tmpdir(), `mock-pi-sse-${Date.now()}.sh`);
+    const mockScriptPath = join(tmpdir(), `mock-pi-sse-${Date.now()}.mjs`);
 
     try {
       await sse.waitForEvent((e) => e.type === "init");
 
-      const script = `#!/bin/sh
-echo "SSE log stream line 1"
-echo "SSE log stream line 2"
-exit 0
-`;
+      const script = `console.log("SSE log stream line 1");\nconsole.log("SSE log stream line 2");\n`;
       writeFileSync(mockScriptPath, script, "utf-8");
-      chmodSync(mockScriptPath, 0o755);
       process.env.PI_BIN = mockScriptPath;
 
       const runPromise = runPiTask({

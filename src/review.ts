@@ -85,12 +85,15 @@ export async function runPiReview(
     const diffResult = diffWorkerChanges(cwd, snapshot);
     effectiveDiff = diffResult.rawDiff || diffResult.diffSummary;
   }
-  const commands = testCommand
-    ? [{ name: "requested", command: testCommand, required: true }]
-    : process.env.PI_VERIFY_DEFAULTS === "true"
-      ? undefined
-      : [];
-  const verification = runVerificationPipeline(cwd, { commands });
+  const verification = options.skipVerification
+    ? { passed: true, checks: [] }
+    : runVerificationPipeline(cwd, {
+        commands: testCommand
+          ? [{ name: "requested", command: testCommand, required: true }]
+          : process.env.PI_VERIFY_DEFAULTS === "true"
+            ? undefined
+            : [],
+      });
   const provider = resolveProvider(options.provider);
   const endpoint = options.endpoint || provider.baseUrl;
   const model = options.model || provider.defaultModel;

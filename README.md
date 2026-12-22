@@ -57,7 +57,7 @@ Copy `.env.example` to see all supported environment variables and safe placehol
 ```bash
 git clone https://github.com/Eklavya-San/dsh-agent-mcp.git
 cd dsh-agent-mcp
-./scripts/setup.sh
+npm run setup   # cross-platform (macOS, Linux, Windows); or ./scripts/setup.sh
 ```
 
 *(Note: the GitHub repository URL still uses its original name `dsh-agent-mcp`, while the npm package and CLI are `pi-agent-mcp`.)*
@@ -257,12 +257,30 @@ npm run doctor
 
 ---
 
+## Per-Repo Configuration (`.pi-agent.json`)
+
+Repositories can customize verification commands and per-task limits by adding an optional `.pi-agent.json` at the workspace root (all commands still pass through `src/command-policy.ts`):
+
+```json
+{
+  "verify": [{ "name": "tests", "command": "pytest -q", "required": true }],
+  "maxIterations": 2,
+  "timeoutMs": 600000,
+  "maxOutputBytes": 2097152,
+  "maxTokensEstimate": 250000
+}
+```
+
+When `.pi-agent.json` is absent, verification auto-detects **Node/npm**, **Python (`pytest`)**, **Go**, **Rust**, **Maven**, **Gradle**, and **Make**.
+
+---
+
 ## CLI Companion: `pi-live`
 
-For visible streaming directly in your integrated terminal:
+For visible streaming directly in your integrated terminal (macOS, Linux, and Windows):
 
 ```bash
-./bin/pi-live --cwd "/path/to/project" "Refactor auth middleware to use JWT and verify with npm test"
+node ./bin/pi-live.js --cwd "/path/to/project" "Refactor auth middleware to use JWT and verify with npm test"
 ```
 
 ---

@@ -17,10 +17,17 @@ const GREEN = "\x1b[32m";
 const RESET = "\x1b[0m";
 
 const piBin = process.env.PI_BIN || "pi";
-const child = spawn(piBin, ["--mode", "json", ...args], {
-  stdio: ["inherit", "pipe", "pipe"],
-  env: process.env,
-});
+const isJsScript = /\.(mjs|cjs|js)$/i.test(piBin);
+const child = isJsScript
+  ? spawn(process.execPath, [piBin, "--mode", "json", ...args], {
+      stdio: ["inherit", "pipe", "pipe"],
+      env: process.env,
+    })
+  : spawn(piBin, ["--mode", "json", ...args], {
+      stdio: ["inherit", "pipe", "pipe"],
+      env: process.env,
+      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(piBin),
+    });
 
 let inThinking = false;
 let finalResponse = "";

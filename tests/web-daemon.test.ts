@@ -17,11 +17,13 @@ describe("Web Daemon Management & Lifecycle", () => {
   const TEST_TOKEN = "test-daemon-token-1234567890abcdef";
   const origToken = process.env.PI_WEB_TOKEN;
   const origTokenFile = process.env.PI_WEB_TOKEN_FILE;
+  const origPidDir = process.env.PI_WEB_PID_DIR;
   let tempDir: string;
 
   beforeAll(() => {
     tempDir = mkdtempSync(join(tmpdir(), "pi-web-daemon-"));
     process.env.PI_WEB_TOKEN_FILE = join(tempDir, "web-token");
+    process.env.PI_WEB_PID_DIR = tempDir;
     process.env.PI_WEB_TOKEN = TEST_TOKEN;
   });
 
@@ -31,6 +33,8 @@ describe("Web Daemon Management & Lifecycle", () => {
     else process.env.PI_WEB_TOKEN = origToken;
     if (origTokenFile === undefined) delete process.env.PI_WEB_TOKEN_FILE;
     else process.env.PI_WEB_TOKEN_FILE = origTokenFile;
+    if (origPidDir === undefined) delete process.env.PI_WEB_PID_DIR;
+    else process.env.PI_WEB_PID_DIR = origPidDir;
     rmSync(tempDir, { recursive: true, force: true });
   });
 

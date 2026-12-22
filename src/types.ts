@@ -115,7 +115,10 @@ export interface PiTaskOptions {
   timeoutMs?: number;
   verbose?: boolean;
   maxIterations?: number;
+  maxOutputBytes?: number;
+  maxTokensEstimate?: number;
 }
+export type PiLimitExceeded = "TIMEOUT" | "OUTPUT_BYTES" | "TOKENS_ESTIMATE";
 export interface PiTaskResult {
   status: "SUCCESS" | "FAILED" | "TIMED_OUT";
   taskId: string;
@@ -130,6 +133,9 @@ export interface PiTaskResult {
   verification?: VerificationResult;
   review?: PiReviewResult;
   iteration?: number;
+  totalOutputBytes?: number;
+  estimatedTokens?: number;
+  limitExceeded?: PiLimitExceeded;
 }
 export interface PiReviewOptions {
   cwd: string;
@@ -140,6 +146,7 @@ export interface PiReviewOptions {
   model?: string;
   endpoint?: string;
   apiKey?: string;
+  skipVerification?: boolean;
 }
 export interface PiReviewResult {
   verdict: "APPROVED" | "NEEDS_REVISION";

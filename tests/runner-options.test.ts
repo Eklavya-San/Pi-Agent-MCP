@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildPiRunnerEnv, buildRunnerEnv, runPiTask } from "../src/runner.js";
-import { writeFileSync, unlinkSync, chmodSync, rmSync, mkdirSync, mkdtempSync } from "fs";
+import { writeFileSync, unlinkSync, rmSync, mkdirSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -62,7 +62,7 @@ describe("Headless runPiTask Execution", () => {
   const originalAgentDir = process.env.PI_AGENT_DIR;
   let tempAgentDir: string;
   const testWorkspace = join(tmpdir(), `pi-test-workspace-${Date.now()}`);
-  const mockScriptPath = join(tmpdir(), `mock-pi-runner-${Date.now()}.sh`);
+  const mockScriptPath = join(tmpdir(), `mock-pi-runner-${Date.now()}.mjs`);
 
   beforeEach(() => {
     tempAgentDir = mkdtempSync(join(tmpdir(), "pi-runner-agent-"));
@@ -70,10 +70,9 @@ describe("Headless runPiTask Execution", () => {
     mkdirSync(testWorkspace, { recursive: true });
     writeFileSync(
       mockScriptPath,
-      `#!/bin/sh\necho "Processing task..."\necho "Done with mock task."\nexit 0\n`,
+      `console.log("Processing task...");\nconsole.log("Done with mock task.");\n`,
       "utf-8"
     );
-    chmodSync(mockScriptPath, 0o755);
     process.env.PI_BIN = mockScriptPath;
   });
 

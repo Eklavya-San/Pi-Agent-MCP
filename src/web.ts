@@ -446,22 +446,82 @@ export function getWebJsPath(): string {
   return fs.existsSync(candidate) ? candidate : currentFile;
 }
 
+function getPidFilePath(port: number): string {
+  const baseDir = process.env.PI_WEB_PID_DIR || path.join(os.homedir(), ".pi-agent-mcp");
+  return path.join(baseDir, `web-${port}.pid`);
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err?.code === "EPERM";
+  }
+}
+
+function writePidFile(port: number, pid = process.pid): void {
+  try {
+    const pidFile = getPidFilePath(port);
+    fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+    fs.writeFileSync(pidFile, `${pid}\n`, { mode: 0o600 });
+  } catch {}
+}
+
+function removePidFile(port: number): void {
+  try {
+    fs.rmSync(getPidFilePath(port), { force: true });
+  } catch {}
+}
+
+function findListeningPids(port: number): number[] {
+  const pidFile = getPidFilePath(port);
+  if (fs.existsSync(pidFile)) {
+    try {
+      const pid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
+      if (isPidAlive(pid)) return [pid];
+      removePidFile(port);
+    } catch {}
+  }
+
+  try {
+    if (process.platform === "win32") {
+      const out = execSync("netstat -ano -p tcp", { encoding: "utf-8" });
+      const pids = new Set<number>();
+      for (const line of out.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.includes("LISTENING")) continue;
+        const parts = trimmed.split(/\s+/);
+        const localAddr = parts[1] || "";
+        if (!localAddr.endsWith(`:${port}`)) continue;
+        const pid = parseInt(parts.at(-1) || "", 10);
+        if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+      }
+      return [...pids];
+    }
+    const lsof = execSync(`lsof -i :${port} -sTCP:LISTEN -t`, { encoding: "utf-8" }).trim();
+    return lsof
+      .split(/\r?\n/)
+      .map((p) => parseInt(p.trim(), 10))
+      .filter((pid) => Number.isInteger(pid) && pid > 0);
+  } catch {
+    return [];
+  }
+}
+
 export async function getWebStatus(port = DEFAULT_PORT): Promise<PiWebStatus> {
   const url = `http://127.0.0.1:${port}`;
   let running = false;
   let pid: number | undefined;
   let activeTasksCount: number | undefined;
-  try {
-    const lsof = execSync(`lsof -i :${port} -sTCP:LISTEN -t`, { encoding: "utf-8" }).trim();
-    if (lsof) {
-      const parsedPid = parseInt(lsof.split("\n")[0], 10);
-      if (!isNaN(parsedPid) && parsedPid > 0) {
-        pid = parsedPid;
-        running = true;
-      }
-    }
-  } catch {
-    running = false;
+  const pids = findListeningPids(port);
+  if (pids.length > 0) {
+    pid = pids[0];
+    running = true;
+  }
+  if (!running) {
+    return { running: false, port, url };
   }
   if (running) {
     try {
@@ -517,14 +577,15 @@ export async function startWebUi(port = DEFAULT_PORT): Promise<PiWebStatus> {
   if (current.running) return current;
   const webJsPath = getWebJsPath();
   const token = getActiveWebToken();
-  const child = spawn("node", [webJsPath, "--port", String(port)], {
+  const child = spawn(process.execPath, [webJsPath, "--port", String(port)], {
     detached: true,
     stdio: "ignore",
     env: { ...process.env, PI_WEB_PORT: String(port), ...(token ? { PI_WEB_TOKEN: token } : {}) },
   });
+  if (child.pid) writePidFile(port, child.pid);
   child.unref();
   const startTime = Date.now();
-  while (Date.now() - startTime < 3000) {
+  while (Date.now() - startTime < 5000) {
     const status = await getWebStatus(port);
     if (status.running) return status;
     await new Promise((r) => setTimeout(r, 100));
@@ -536,26 +597,19 @@ export async function stopWebUi(
   port = DEFAULT_PORT
 ): Promise<{ stopped: boolean; message: string }> {
   try {
-    let lsof = "";
-    try {
-      lsof = execSync(`lsof -i :${port} -sTCP:LISTEN -t`, { encoding: "utf-8" }).trim();
-    } catch {
+    const pids = findListeningPids(port);
+    if (pids.length === 0) {
+      removePidFile(port);
       return { stopped: true, message: `No active Web UI process found on port ${port}` };
     }
-    if (!lsof) return { stopped: true, message: `No active Web UI process found on port ${port}` };
-    for (const pidStr of lsof
-      .split("\n")
-      .map((p) => p.trim())
-      .filter(Boolean)) {
-      const pid = parseInt(pidStr, 10);
-      if (!isNaN(pid) && pid > 0) {
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch (err: any) {
-          if (err.code !== "ESRCH") throw err;
-        }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch (err: any) {
+        if (err.code !== "ESRCH") throw err;
       }
     }
+    removePidFile(port);
     return { stopped: true, message: `Terminated Pi Web process on port ${port}` };
   } catch (err: any) {
     return { stopped: false, message: `Failed to stop Pi Web: ${err?.message || String(err)}` };
@@ -588,9 +642,16 @@ if (isMain) {
   const token = getActiveWebToken();
   const port = parsePortArg();
   const server = createWebServer({ token });
-  server.listen(port, HOST, () =>
+  server.listen(port, HOST, () => {
+    writePidFile(port, process.pid);
     process.stderr.write(
       `Pi Agent Web Dashboard running on http://${HOST}:${port}/?token=${token}\n`
-    )
-  );
+    );
+  });
+  const cleanupPid = () => {
+    removePidFile(port);
+    process.exit(0);
+  };
+  process.on("SIGINT", cleanupPid);
+  process.on("SIGTERM", cleanupPid);
 }
