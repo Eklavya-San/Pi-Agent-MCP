@@ -3,9 +3,13 @@
 All notable changes to `pi-agent-mcp` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **Note on npm releases:** No git release tags exist yet. The npm package `pi-agent-mcp` currently has only the initial placeholder `0.0.0` (published `2026-05-11`), while `package.json` is set to `1.0.0`.
+> **Note on npm releases:** Prior to `1.0.0-rc.1`, npm `pi-agent-mcp` only held the placeholder `0.0.0` (published `2026-05-11`).
 
 ## [Unreleased]
+
+## [1.0.0-rc.1] - 2026-12-22
+
+First release candidate consolidating Phases 0–3 and all 11 external security/correctness audit fixes. Legacy `dsh_*` MCP tool names remain as deprecated aliases in this release candidate and will be removed in the next release.
 
 ### Fixed
 - **Security & correctness audit fixes:**
