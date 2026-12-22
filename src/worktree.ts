@@ -59,9 +59,13 @@ function isWithinDirectory(root: string, candidate: string): boolean {
 export function createTaskWorktree(repositoryRoot: string, taskId: string): WorktreeInfo {
   validateTaskId(taskId);
   const requestedRoot = resolve(repositoryRoot);
-  const root = realpathSync(requestedRoot);
-  const resolvedRoot = realpathSync(git(root, ["rev-parse", "--show-toplevel"]));
-  if (resolvedRoot !== root)
+  const root = realpathSync.native(requestedRoot);
+  const resolvedRoot = realpathSync.native(git(root, ["rev-parse", "--show-toplevel"]));
+  const sameRoot =
+    process.platform === "win32"
+      ? resolvedRoot.toLowerCase() === root.toLowerCase()
+      : resolvedRoot === root;
+  if (!sameRoot)
     throw new Error(`Worktree repository root must be the requested repository: ${requestedRoot}`);
   const baseCommit = git(root, ["rev-parse", "HEAD"]);
   const worktreeRoot = getTaskWorktreeRoot(requestedRoot);
@@ -70,7 +74,7 @@ export function createTaskWorktree(repositoryRoot: string, taskId: string): Work
 
   if (existsSync(worktreePath)) {
     try {
-      const normalizedTarget = realpathSync(worktreePath).toLowerCase();
+      const normalizedTarget = realpathSync.native(worktreePath).toLowerCase();
       const registered = git(root, ["worktree", "list", "--porcelain"])
         .split(/\r?\n\r?\n/)
         .some((entry) => {
@@ -78,7 +82,7 @@ export function createTaskWorktree(repositoryRoot: string, taskId: string): Work
           if (!firstLine.startsWith("worktree ")) return false;
           const listedPath = firstLine.slice("worktree ".length).trim();
           try {
-            return realpathSync(listedPath).toLowerCase() === normalizedTarget;
+            return realpathSync.native(listedPath).toLowerCase() === normalizedTarget;
           } catch {
             return resolve(listedPath).toLowerCase() === resolve(worktreePath).toLowerCase();
           }

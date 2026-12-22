@@ -237,7 +237,10 @@ async function executeOnce(
   let agentCwd = cwd;
   if (repositoryRoot) {
     worktree = createTaskWorktree(repositoryRoot, taskId);
-    const cwdRelativeToRoot = relative(realpathSync(repositoryRoot), realpathSync(cwd));
+    const cwdRelativeToRoot = relative(
+      realpathSync.native(repositoryRoot),
+      realpathSync.native(cwd)
+    );
     agentCwd = cwdRelativeToRoot ? join(worktree.path, cwdRelativeToRoot) : worktree.path;
   }
   const repos = findGitRepositories(agentCwd);

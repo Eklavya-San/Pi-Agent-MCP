@@ -126,13 +126,6 @@ export function defaultVerificationCommands(cwd: string): VerificationCommand[] 
   return checks;
 }
 
-function shellCommandInvocation(command: string): { shell: string; args: string[] } {
-  if (process.platform === "win32") {
-    return { shell: "cmd.exe", args: ["/d", "/s", "/c", command] };
-  }
-  return { shell: "sh", args: ["-lc", command] };
-}
-
 export function runVerificationPipeline(
   cwd: string,
   options: {
@@ -163,13 +156,13 @@ export function runVerificationPipeline(
       continue;
     }
 
-    const { shell, args } = shellCommandInvocation(definition.command);
-    const result = spawnSync(shell, args, {
+    const result = spawnSync(definition.command, {
       cwd,
       encoding: "utf-8",
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       env: sanitizedEnvironment(),
+      shell: true,
     });
     const timedOut = Boolean(
       result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT"

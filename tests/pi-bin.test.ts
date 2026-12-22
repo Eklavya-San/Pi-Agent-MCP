@@ -68,7 +68,12 @@ describe("Pi Binary Resolution", () => {
       const fullPath = join(dir, binName);
       writeFileSync(fullPath, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
       if (process.platform !== "win32") chmodSync(fullPath, 0o755);
-      expect(findBinaryInPath("pi", dir, ".EXE;.CMD;.BAT")).toBe(fullPath);
+      const found = findBinaryInPath("pi", dir, ".EXE;.CMD;.BAT");
+      if (process.platform === "win32") {
+        expect(found?.toLowerCase()).toBe(fullPath.toLowerCase());
+      } else {
+        expect(found).toBe(fullPath);
+      }
       expect(findBinaryInPath("missing-bin", dir, ".EXE;.CMD;.BAT")).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
