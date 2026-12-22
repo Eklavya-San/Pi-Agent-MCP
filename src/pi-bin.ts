@@ -67,7 +67,7 @@ export function checkPiInstalled(): { installed: boolean; path?: string; version
   }
 }
 
-// Compatibility stubs for legacy runner/mcp during phased migration
+/** @deprecated Use `resolvePiBinary`. Will be removed in the next release. */
 export interface ResolvedDshCommand {
   cmd: string;
   argsPrefix: string[];
@@ -75,6 +75,7 @@ export interface ResolvedDshCommand {
   display: string;
 }
 
+/** @deprecated Use `resolvePiBinary`. Will be removed in the next release. */
 export function resolveDshCommand(): ResolvedDshCommand {
   const bin = resolvePiBinary() || "pi";
   return {
@@ -85,6 +86,7 @@ export function resolveDshCommand(): ResolvedDshCommand {
   };
 }
 
+/** @deprecated Use `checkPiInstalled`. Will be removed in the next release. */
 export function checkDshInstalled(): { installed: boolean; version: string; path?: string } {
   const piCheck = checkPiInstalled();
   return {

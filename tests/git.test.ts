@@ -56,8 +56,8 @@ describe("Multi-Repo Git Traversal", () => {
   it("should discover multiple sub-repositories when cwd is a non-git parent", () => {
     const repos = findGitRepositories(testDir);
     expect(repos.length).toBe(2);
-    expect(repos.some(r => r.endsWith("repo-frontend"))).toBe(true);
-    expect(repos.some(r => r.endsWith("repo-backend"))).toBe(true);
+    expect(repos.some((r) => r.endsWith("repo-frontend"))).toBe(true);
+    expect(repos.some((r) => r.endsWith("repo-backend"))).toBe(true);
   });
 
   it("should snapshot and diff files across multiple child repositories", () => {
@@ -72,4 +72,3 @@ describe("Multi-Repo Git Traversal", () => {
     expect(diff.diffSummary).not.toBe("Unable to calculate git diff");
   });
 });
-

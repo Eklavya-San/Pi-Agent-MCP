@@ -50,10 +50,7 @@ describe("MCP Server Tools Registration & Routing", () => {
 
     await server.connect(serverTransport);
 
-    const client = new Client(
-      { name: "test-client", version: "1.0.0" },
-      { capabilities: {} }
-    );
+    const client = new Client({ name: "test-client", version: "1.0.0" }, { capabilities: {} });
     await client.connect(clientTransport);
 
     // Test tools/list
@@ -177,7 +174,9 @@ describe("MCP Server Tools Registration & Routing", () => {
     expect(initResp.result.serverInfo.version).toBe("1.0.0");
 
     // Send initialized notification
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n"
+    );
 
     // Send tools/list request
     const listToolsRequest = {

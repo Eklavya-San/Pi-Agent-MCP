@@ -1,11 +1,12 @@
 {
   "mcpServers": {
-    "dsh": {
+    "pi-agent": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/dsh-agent-mcp/build/mcp.js"],
+      "args": ["/ABSOLUTE/PATH/TO/pi-agent-mcp/build/mcp.js"],
       "env": {
-        "DSH_MODEL_ENDPOINT": "http://localhost:11434/v1",
-        "DSH_MODEL": "qwen2.5-coder:32b"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }

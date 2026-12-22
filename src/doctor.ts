@@ -14,14 +14,10 @@ async function checkProviderHealth(
     const client = parsed.protocol === "https:" ? https : http;
 
     return await new Promise((resolve) => {
-      const req = client.request(
-        parsed,
-        { method: "GET", timeout: timeoutMs },
-        (res) => {
-          res.resume();
-          resolve({ reachable: true, latencyMs: Date.now() - start });
-        }
-      );
+      const req = client.request(parsed, { method: "GET", timeout: timeoutMs }, (res) => {
+        res.resume();
+        resolve({ reachable: true, latencyMs: Date.now() - start });
+      });
 
       req.on("error", (err) => {
         resolve({ reachable: false, latencyMs: Date.now() - start, error: err.message });
@@ -72,7 +68,7 @@ export async function runPiDoctor(): Promise<PiDoctorReport> {
   };
 }
 
-// Backward-compatible alias for existing MCP server until Task 6
+/** @deprecated Use `runPiDoctor`. Will be removed in the next release. */
 export const runDshDoctor = runPiDoctor;
 
 if (process.argv[1]?.endsWith("doctor.js") || process.argv[1]?.endsWith("doctor.ts")) {

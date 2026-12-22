@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to `pi-agent-mcp` are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+> **Note on npm releases:** No git release tags exist yet. The npm package `pi-agent-mcp` currently has only the initial placeholder `0.0.0` (published `2026-05-11`), while `package.json` is set to `1.0.0`.
+
+## [Unreleased]
+
+### Added
+- **Security hardening (Phase 1):**
+  - Switched `sanitizedEnvironment()` in `src/security.ts` from a blocklist to a strict OS/runtime allow-list (with explicit opt-in via `PI_WORKER_ENV_ALLOWLIST`) plus constant-time `safeEqualString()` comparison.
+  - Added `src/command-policy.ts` with built-in deny rules (`git push`, `rm -rf /`, piped `curl`/`wget` to shell, `mkfs`, `dd if=`, `shutdown`, `reboot`, fork bomb) and configurable allow/deny lists enforced in `src/verify.ts`.
+  - Added optional Docker sandbox wrapper (`src/sandbox.ts`, `PI_SANDBOX_MODE=docker`, `PI_SANDBOX_IMAGE`, default `--network none`).
+  - Hardened Web UI (`src/web.ts`, `src/web-html.ts`): token auth required by default even on loopback (auto-generated `0600` token at `~/.pi-agent-mcp/web-token` with `/?token=...` cookie exchange), fail-closed non-loopback startup without `PI_WEB_TOKEN`, wildcard CORS removed, `Host` / `Origin` checks, `X-CSRF-Token` enforcement on cookie-authenticated `POST` requests, and `nosniff`/`DENY`/`no-referrer` headers.
+  - Expanded `SECURITY.md` with a full threat model, known limitations, and vulnerability reporting guidance.
+- `.env.example` documenting all supported environment variables with safe placeholders.
+- ESLint flat config (`eslint.config.js`) and Prettier config (`.prettierrc`, `.prettierignore`).
+- `lint`, `format`, and `format:check` npm scripts, enforced in `.github/workflows/ci.yml`.
+- One-time stderr deprecation warnings when legacy `dsh_*` MCP tool aliases are invoked.
+- This `CHANGELOG.md`.
+
+### Changed
+- Finished renaming defaults and docs from `dsh` to `pi`:
+  - Worktree isolation path moved from `.dsh/worktrees/<task-id>` to `.pi/worktrees/<task-id>` (task-store cleanup still recognizes legacy `.dsh/worktrees/` paths).
+  - Updated `.gitignore` to track `.pi-live.md` and `.pi/worktrees/` (and keep `.env.example` tracked).
+  - Updated `package.json` keywords, `README.md`, `ARCHITECTURE.md`, `SECURITY.md`, `scripts/setup.sh`, `src/web-html.ts`, and all client templates under `integrations/`.
+  - Marked legacy `dsh_*` MCP tools and `Dsh*` TypeScript compatibility exports as deprecated (slated for removal in the next release).
+- Replaced hardcoded private server URLs in README, integration guides, and `scripts/setup.sh` with safe local/placeholder defaults.
+- Formatted `src/**/*.ts` and `tests/**/*.ts` with Prettier, expanding minified single-line functions into readable code.
+
+### Removed
+- Obsolete `bin/dsh-live`, `bin/dsh-stream.js`, and `integrations/antigravity/agents/dsh-worker.md`.
+- Duplicate `folder.md` (old copy of `ARCHITECTURE.md`).
+
+## [Pre-release History] (2026-09 to 2026-10)
+
+Highlights landed on `main` prior to the first tagged release:
+- **Isolation & Lifecycle (#13, #14, #16, #17):** Detached git worktree isolation per task, macOS path resolution fix, deterministic npm verification pipeline, fail-closed structured review verdict parsing, bounded retry loops, persistent locked JSON task store (`~/.pi-agent-mcp/tasks.json`), workspace allowlist (`PI_WORKSPACE_ROOTS`), Web UI auth/rate-limit/body-size hardening, and removal of embedded private provider defaults.
+- **Rules & Docs:** Switched dual-agent delegation from automatic to on-demand and removed retired skill references.
+- **Web UI Companion (port 7081):** Dynamic Pi model/provider discovery engine, native HTTP + SSE server, dark-mode dashboard with live streaming, and daemon lifecycle MCP tools (`pi_web_start`, `pi_web_status`, `pi_web_stop`).
+- **Pi Migration:** Added `pi-agent-mcp` package name, multi-provider routing (`freetoken`, `nvidia-nim`, `ollama`, `openrouter`), `pi` binary resolver/doctor, `pi-live` terminal streamer, headless `runPiTask`, `pi_review_task`, and `pi_*` MCP tools with `dsh_*` aliases.
+- **Initial Engine:** `dsh-agent-mcp` MCP server, git snapshotting and multi-repo diffing, cancellation registry, Vitest suite, `scripts/setup.sh`, and GitHub Actions CI/publish workflows.

@@ -42,9 +42,6 @@ echo "✅ Web UI companion compiled (${REPO_DIR}/build/web.js)."
 
 # 4. Make CLI and helper binaries executable
 chmod +x "${REPO_DIR}/bin/pi-live" "${REPO_DIR}/bin/pi-stream.js" 2>/dev/null || true
-if [ -f "${REPO_DIR}/bin/dsh-live" ]; then
-  chmod +x "${REPO_DIR}/bin/dsh-live" "${REPO_DIR}/bin/dsh-stream.js" 2>/dev/null || true
-fi
 echo "✅ CLI binaries configured with executable permissions."
 
 # 5. Antigravity IDE Integration Auto-Install
@@ -56,9 +53,10 @@ if [ -d "${HOME}/.gemini" ]; then
   mkdir -p "${ANTIGRAVITY_CONFIG}/rules"
   mkdir -p "${ANTIGRAVITY_CONFIG}/skills/pi-orchestration"
 
-  # Clean up legacy dsh-orchestration skill and freetoken-delegation rule if present
+  # Clean up legacy dsh-era assets if present
   rm -rf "${ANTIGRAVITY_CONFIG}/skills/dsh-orchestration"
   rm -f "${ANTIGRAVITY_CONFIG}/rules/freetoken-delegation.md"
+  rm -f "${ANTIGRAVITY_CONFIG}/agents/dsh-worker.md"
 
   # Copy agents
   cp -f "${REPO_DIR}/integrations/antigravity/agents/"*.md "${ANTIGRAVITY_CONFIG}/agents/" 2>/dev/null || true
@@ -74,10 +72,11 @@ if [ -d "${HOME}/.gemini" ]; then
   # Update Antigravity mcp_config.json automatically if present
   MCP_CONFIG="${ANTIGRAVITY_CONFIG}/mcp_config.json"
   if [ -f "${MCP_CONFIG}" ]; then
-    echo "🔧 Updating Antigravity MCP config to register pi-agent and dsh..."
+    echo "🔧 Updating Antigravity MCP config to register pi-agent..."
     node -e "
       const fs = require('fs');
-      const p = '${MCP_CONFIG}';
+      const p = process.argv[1];
+      const serverPath = process.argv[2];
       let cfg = {};
       try {
         cfg = JSON.parse(fs.readFileSync(p, 'utf-8'));
@@ -87,22 +86,15 @@ if [ -d "${HOME}/.gemini" ]; then
       cfg.mcpServers = cfg.mcpServers || {};
       cfg.mcpServers['pi-agent'] = {
         command: 'node',
-        args: ['${MCP_SERVER_PATH}'],
+        args: [serverPath],
         env: {
-          FREETOKEN_BASE_URL: 'http://machinewiseapp.in:10346/v1',
-          PI_DEFAULT_PROVIDER: 'freetoken'
-        }
-      };
-      cfg.mcpServers.dsh = {
-        command: 'node',
-        args: ['${MCP_SERVER_PATH}'],
-        env: {
-          DSH_MODEL_ENDPOINT: 'http://localhost:11434/v1',
-          DSH_MODEL: 'qwen2.5-coder:32b'
+          OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1',
+          OLLAMA_MODEL: 'qwen2.5-coder:32b',
+          PI_DEFAULT_PROVIDER: 'ollama'
         }
       };
       fs.writeFileSync(p, JSON.stringify(cfg, null, 2), 'utf-8');
-    "
+    " "${MCP_CONFIG}" "${MCP_SERVER_PATH}"
     echo "✅ Updated ${MCP_CONFIG} with active build path."
   fi
 fi
@@ -120,8 +112,9 @@ cat << EOF
       "command": "node",
       "args": ["${MCP_SERVER_PATH}"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
@@ -136,8 +129,9 @@ cat << EOF
       "command": "node",
       "args": ["${MCP_SERVER_PATH}"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
@@ -152,22 +146,25 @@ cat << EOF
       "command": "node",
       "args": ["${MCP_SERVER_PATH}"],
       "env": {
-        "FREETOKEN_BASE_URL": "http://machinewiseapp.in:10346/v1",
-        "PI_DEFAULT_PROVIDER": "freetoken"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_MODEL": "qwen2.5-coder:32b",
+        "PI_DEFAULT_PROVIDER": "ollama"
       }
     }
   }
 }
 EOF
 echo ""
+echo "See .env.example for custom OpenAI-compatible servers, NVIDIA NIM, or OpenRouter."
+echo ""
 echo "=========================================================="
 echo "🌐 Web UI Companion Dashboard (Port 7081)"
 echo "=========================================================="
 echo "Launch the real-time visual monitoring dashboard:"
 echo "  • CLI Runner:     npm run web (or: node build/web.js --port 7081)"
-echo "  • Background MCP: call 'pi_web_start' (or 'dsh_web_start')"
+echo "  • Background MCP: call 'pi_web_start'"
 echo "  • Dashboard URL:  http://127.0.0.1:7081"
-echo "  • Stop Daemon:    call 'pi_web_stop' (or 'dsh_web_stop')"
+echo "  • Stop Daemon:    call 'pi_web_stop'"
 echo ""
 echo "Features: Live worker monitoring, SSE terminal streaming, 1-click abort, and provider testing."
 echo "=========================================================="

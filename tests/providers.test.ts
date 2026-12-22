@@ -1,17 +1,30 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resolveProvider, listProviders } from "../src/providers.js";
 
 describe("Provider Routing", () => {
   const originalBase = process.env.FREETOKEN_BASE_URL;
   const originalModel = process.env.FREETOKEN_MODEL;
+  const originalAgentDir = process.env.PI_AGENT_DIR;
+  let tempAgentDir: string;
 
   beforeEach(() => {
+    tempAgentDir = mkdtempSync(join(tmpdir(), "pi-providers-test-"));
+    process.env.PI_AGENT_DIR = tempAgentDir;
     process.env.FREETOKEN_BASE_URL = "http://127.0.0.1:10346/v1";
     process.env.FREETOKEN_MODEL = "test-model";
   });
+
   afterEach(() => {
-    if (originalBase === undefined) delete process.env.FREETOKEN_BASE_URL; else process.env.FREETOKEN_BASE_URL = originalBase;
-    if (originalModel === undefined) delete process.env.FREETOKEN_MODEL; else process.env.FREETOKEN_MODEL = originalModel;
+    if (originalBase === undefined) delete process.env.FREETOKEN_BASE_URL;
+    else process.env.FREETOKEN_BASE_URL = originalBase;
+    if (originalModel === undefined) delete process.env.FREETOKEN_MODEL;
+    else process.env.FREETOKEN_MODEL = originalModel;
+    if (originalAgentDir === undefined) delete process.env.PI_AGENT_DIR;
+    else process.env.PI_AGENT_DIR = originalAgentDir;
+    rmSync(tempAgentDir, { recursive: true, force: true });
   });
 
   it("resolves an explicitly configured provider", () => {

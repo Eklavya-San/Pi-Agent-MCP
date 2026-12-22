@@ -1,11 +1,11 @@
 # Autonomous Dual-Agent Execution Rules (On-Demand)
 
 ## Architecture: Lead Architect & Dual-Agent Protocol
-The Dual-Agent Protocol (`pi-worker` / `pi-agent` / `pi-live` / `dsh`) is an **on-demand execution mode**.
+The Dual-Agent Protocol (`pi-worker` / `pi-agent` / `pi-live`) is an **on-demand execution mode**.
 
 - **Default Behavior**: Antigravity performs code generation, file edits, and verification directly using standard tools.
 - **On-Demand Activation**: The two-agent protocol is ONLY activated when:
-  1. The user explicitly requests Pi, DSH, Pi Live, FreeToken, or $0 cost subagent execution (e.g., "use pi", "run with pi-live", "run pi task", "use dsh", "freetoken").
+  1. The user explicitly requests Pi, Pi Live, FreeToken, or $0 cost subagent execution (e.g., "use pi", "run with pi-live", "run pi task", "freetoken").
   2. The `pi-orchestration` or `pi-worker-orchestration` skill is explicitly invoked or requested.
 
 When explicitly activated by the user, follow the protocol:

@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { resolvePiBinary, checkPiInstalled, resetPiBinaryCache, resolveDshCommand, checkDshInstalled } from "../src/pi-bin.js";
+import {
+  resolvePiBinary,
+  checkPiInstalled,
+  resetPiBinaryCache,
+  resolveDshCommand,
+  checkDshInstalled,
+} from "../src/pi-bin.js";
 
 describe("Pi Binary Resolution", () => {
   const originalPiBin = process.env.PI_BIN;

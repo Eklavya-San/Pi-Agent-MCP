@@ -52,5 +52,5 @@ Once Agent 1 completes:
 ## 3. Live Interactive Mode
 When live visibility in the terminal panel is preferred, launch `bin/pi-live "<prompt>"` in a terminal window. It streams thinking and tool output with full ANSI color in real time while mirroring markdown to `.pi-live.md`.
 
-## 4. Backward Compatibility
-All previous `dsh_*` tools (`dsh_run_task`, `dsh_doctor`, `dsh_cancel_task`, `dsh_list_active_tasks`, `dsh_review_task`) are maintained as backward-compatible aliases to their `pi_*` counterparts.
+## 4. Deprecated Aliases
+Legacy `dsh_*` tool names (`dsh_run_task`, `dsh_doctor`, `dsh_cancel_task`, `dsh_list_active_tasks`, `dsh_review_task`, `dsh_web_start`, `dsh_web_status`, `dsh_web_stop`) are kept as deprecated aliases for one release and will be removed in the next release. Use the `pi_*` tools instead.

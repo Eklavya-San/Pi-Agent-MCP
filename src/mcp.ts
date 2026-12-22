@@ -2,10 +2,7 @@
 import { fileURLToPath } from "url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runPiTask, cancelPiTask, listActiveTasks } from "./runner.js";
 import { runPiDoctor } from "./doctor.js";
 import { listProviders } from "./providers.js";
@@ -105,11 +102,13 @@ export const TOOLS = [
         },
         diff: {
           type: "string",
-          description: "Optional explicit git diff string. If omitted, diff is automatically computed from git status/HEAD.",
+          description:
+            "Optional explicit git diff string. If omitted, diff is automatically computed from git status/HEAD.",
         },
         testCommand: {
           type: "string",
-          description: "Optional test or build command to execute for automated QA verification (e.g. 'npm test').",
+          description:
+            "Optional test or build command to execute for automated QA verification (e.g. 'npm test').",
         },
         provider: {
           type: "string",
@@ -153,8 +152,7 @@ export const TOOLS = [
   },
   {
     name: "pi_web_stop",
-    description:
-      "Stop the running Pi Agent visual Web UI dashboard companion daemon process.",
+    description: "Stop the running Pi Agent visual Web UI dashboard companion daemon process.",
     inputSchema: {
       type: "object",
       properties: {
@@ -165,11 +163,11 @@ export const TOOLS = [
       },
     },
   },
-  // Backward-compatible DSH aliases
+  // Deprecated DSH compatibility aliases (kept for one release, then removed)
   {
     name: "dsh_run_task",
     description:
-      "(Legacy compatibility alias for pi_run_task) Dispatch an autonomous coding task to the Pi Coding Agent in headless mode.",
+      "[DEPRECATED — use pi_run_task; will be removed in the next release] Dispatch an autonomous coding task to the Pi Coding Agent in headless mode.",
     inputSchema: {
       type: "object",
       properties: {
@@ -208,7 +206,7 @@ export const TOOLS = [
   {
     name: "dsh_doctor",
     description:
-      "(Legacy compatibility alias for pi_doctor) Health-check the Pi Coding Agent environment.",
+      "[DEPRECATED — use pi_doctor; will be removed in the next release] Health-check the Pi Coding Agent environment.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -217,7 +215,7 @@ export const TOOLS = [
   {
     name: "dsh_cancel_task",
     description:
-      "(Legacy compatibility alias for pi_cancel_task) Terminate an active task process by taskId.",
+      "[DEPRECATED — use pi_cancel_task; will be removed in the next release] Terminate an active task process by taskId.",
     inputSchema: {
       type: "object",
       properties: {
@@ -232,7 +230,7 @@ export const TOOLS = [
   {
     name: "dsh_list_active_tasks",
     description:
-      "(Legacy compatibility alias for pi_list_active_tasks) List currently running tasks with their duration and workspace.",
+      "[DEPRECATED — use pi_list_active_tasks; will be removed in the next release] List currently running tasks with their duration and workspace.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -241,7 +239,7 @@ export const TOOLS = [
   {
     name: "dsh_review_task",
     description:
-      "(Legacy compatibility alias for pi_review_task) Automated code review and QA verification tool for dual-agent workflows.",
+      "[DEPRECATED — use pi_review_task; will be removed in the next release] Automated code review and QA verification tool for dual-agent workflows.",
     inputSchema: {
       type: "object",
       properties: {
@@ -255,11 +253,13 @@ export const TOOLS = [
         },
         diff: {
           type: "string",
-          description: "Optional explicit git diff string. If omitted, diff is automatically computed from git status/HEAD.",
+          description:
+            "Optional explicit git diff string. If omitted, diff is automatically computed from git status/HEAD.",
         },
         testCommand: {
           type: "string",
-          description: "Optional test or build command to execute for automated QA verification (e.g. 'npm test').",
+          description:
+            "Optional test or build command to execute for automated QA verification (e.g. 'npm test').",
         },
         provider: {
           type: "string",
@@ -280,7 +280,7 @@ export const TOOLS = [
   {
     name: "dsh_web_start",
     description:
-      "(Legacy compatibility alias for pi_web_start) Start the Web UI dashboard companion in background daemon mode.",
+      "[DEPRECATED — use pi_web_start; will be removed in the next release] Start the Web UI dashboard companion in background daemon mode.",
     inputSchema: {
       type: "object",
       properties: {
@@ -294,7 +294,7 @@ export const TOOLS = [
   {
     name: "dsh_web_status",
     description:
-      "(Legacy compatibility alias for pi_web_status) Inspect the running status of the Web UI companion.",
+      "[DEPRECATED — use pi_web_status; will be removed in the next release] Inspect the running status of the Web UI companion.",
     inputSchema: {
       type: "object",
       properties: {
@@ -308,7 +308,7 @@ export const TOOLS = [
   {
     name: "dsh_web_stop",
     description:
-      "(Legacy compatibility alias for pi_web_stop) Stop the running Web UI companion process.",
+      "[DEPRECATED — use pi_web_stop; will be removed in the next release] Stop the running Web UI companion process.",
     inputSchema: {
       type: "object",
       properties: {
@@ -337,14 +337,34 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return { tools: TOOLS };
 });
 
+const DEPRECATED_TOOL_ALIASES: Record<string, string> = {
+  dsh_run_task: "pi_run_task",
+  dsh_doctor: "pi_doctor",
+  dsh_cancel_task: "pi_cancel_task",
+  dsh_list_active_tasks: "pi_list_active_tasks",
+  dsh_review_task: "pi_review_task",
+  dsh_web_start: "pi_web_start",
+  dsh_web_status: "pi_web_status",
+  dsh_web_stop: "pi_web_stop",
+};
+const warnedAliases = new Set<string>();
+
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
+  const replacement = DEPRECATED_TOOL_ALIASES[name];
+  if (replacement && !warnedAliases.has(name)) {
+    warnedAliases.add(name);
+    process.stderr.write(
+      `Warning: MCP tool '${name}' is deprecated and will be removed in the next release. Use '${replacement}' instead.\n`
+    );
+  }
 
   try {
     switch (name) {
       case "pi_run_task":
       case "dsh_run_task": {
-        const { cwd, task, provider, model, endpoint, apiKey, timeoutMs, verbose } = (args || {}) as any;
+        const { cwd, task, provider, model, endpoint, apiKey, timeoutMs, verbose } = (args ||
+          {}) as any;
         if (!cwd || !task) {
           throw new Error("Missing required arguments 'cwd' and 'task'.");
         }
@@ -516,7 +536,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
-
 export async function runServer() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
@@ -525,10 +544,10 @@ export async function runServer() {
 
 const isDirectRun = Boolean(
   process.argv[1] &&
-    (process.argv[1] === fileURLToPath(import.meta.url) ||
-      process.argv[1].endsWith("/mcp.js") ||
-      process.argv[1].endsWith("/mcp.ts") ||
-      process.argv[1].endsWith("pi-agent-mcp"))
+  (process.argv[1] === fileURLToPath(import.meta.url) ||
+    process.argv[1].endsWith("/mcp.js") ||
+    process.argv[1].endsWith("/mcp.ts") ||
+    process.argv[1].endsWith("pi-agent-mcp"))
 );
 
 if (isDirectRun) {
@@ -537,4 +556,3 @@ if (isDirectRun) {
     process.exit(1);
   });
 }
-
