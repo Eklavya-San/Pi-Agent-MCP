@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { resolve } from "node:path";
-import { resolveSandboxInvocation } from "../src/sandbox.js";
+import { resolveSandboxCommandInvocation, resolveSandboxInvocation } from "../src/sandbox.js";
 
 describe("sandbox wrapper", () => {
   const savedMode = process.env.PI_SANDBOX_MODE;
@@ -71,12 +71,24 @@ describe("sandbox wrapper", () => {
     expect(inv.args).not.toContain("HOME");
   });
 
-  it("honors explicit PI_SANDBOX_NETWORK override", () => {
+  it("honors explicit PI_SANDBOX_NETWORK override for worker", () => {
     process.env.PI_SANDBOX_MODE = "docker";
     process.env.PI_SANDBOX_IMAGE = "pi-worker:test";
     process.env.PI_SANDBOX_NETWORK = "pi-model-egress";
 
     const inv = resolveSandboxInvocation("pi", [], {}, "/tmp/repo");
     expect(inv.args[inv.args.indexOf("--network") + 1]).toBe("pi-model-egress");
+  });
+
+  it("wraps verification commands in docker and always forces --network none", () => {
+    process.env.PI_SANDBOX_MODE = "docker";
+    process.env.PI_SANDBOX_IMAGE = "pi-worker:test";
+    process.env.PI_SANDBOX_NETWORK = "bridge";
+
+    const inv = resolveSandboxCommandInvocation("npm test", { CI: "true" }, "/tmp/repo");
+    expect(inv.mode).toBe("docker");
+    expect(inv.command).toBe("docker");
+    expect(inv.args[inv.args.indexOf("--network") + 1]).toBe("none");
+    expect(inv.args.slice(-3)).toEqual(["sh", "-lc", "npm test"]);
   });
 });

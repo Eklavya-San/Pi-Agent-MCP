@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Security & correctness audit fixes:**
+  - Included untracked (new) files in `diffWorkerChanges()` (`src/git.ts`), tracked `diffTruncated`/`diffTotalBytes`, raised review cap to `64_000` chars (`PI_MAX_REVIEW_DIFF_CHARS`), and blocked approval in `runPiReview()` whenever a diff is truncated.
+  - Hardened `src/command-policy.ts` against chaining (`;`, `&&`, `||`, `|`, backticks, `$(`, redirections, newlines), separated `rm -r -f` / `rm --recursive --force` / `~` / `$HOME`, and `git -C . push`, using token-boundary prefix matching under allowlists.
+  - Routed verification commands (`src/verify.ts`) through Docker with forced `--network none` whenever `PI_SANDBOX_MODE=docker`.
+  - Added `validateEndpointOverride()` (`src/providers.ts`) blocking unconfigured endpoint origins and preventing provider API keys from ever being sent to a different origin; removed `endpoint` from deprecated `dsh_*` MCP schemas.
+  - Fixed unreliable cancellation (`child.exitCode === null && child.signalCode === null` instead of `!child.killed`), added `CANCELLED` task status without retry/overwrite, and aborted active verification on cancel.
+  - Converted `runVerificationPipeline()` to async `spawn` so MCP stdio, cancellation, and Web UI stay responsive while tests execute.
+  - Exposed `worktreePath` and `warnings` on `PiTaskResult`, retained approved worktrees by default (`PI_CLEANUP_ON_APPROVE=true` opts into auto-delete), added `pi_apply_task` and `pi_discard_task` MCP tools, and warned (or failed with `PI_REQUIRE_CLEAN_WORKTREE=true`) when the primary tree has uncommitted changes.
+  - Removed the `VITEST` auto-approve shortcut from `src/review.ts`, corrected the `pi_run_task` tool description, and ran `npm audit fix` (resolving 12 of 13 advisories; only breaking `zod@4` remains).
+
 ### Added
 - **Reliability & cross-platform reach (Phase 2):**
   - Added `windows-latest` to `.github/workflows/ci.yml` matrix (3 OSes × Node 20 & 22).

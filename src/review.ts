@@ -1,15 +1,18 @@
-import http from "http";
-import https from "https";
+import http from "node:http";
+import https from "node:https";
 import { diffWorkerChanges, snapshotGit } from "./git.js";
 import { runVerificationPipeline } from "./verify.js";
-import { resolveProvider } from "./providers.js";
+import { resolveProvider, validateEndpointOverride } from "./providers.js";
 import type { PiReviewOptions, PiReviewResult } from "./types.js";
+
 export function formatPiReviewPrompt(options: PiReviewOptions): string {
   return `You are an expert code reviewer and QA verifier.\nAudit this change against the architect's intent brief.\n\n## ARCHITECT BRIEF:\n${options.brief}\n\n## GIT DIFF UNDER REVIEW:\n${options.diff || "None"}\n\nReturn ONLY valid JSON matching this schema:\n{\n  "verdict": "APPROVED" | "NEEDS_REVISION",\n  "summary": "1-3 sentence evaluation",\n  "specCompliance": { "compliant": boolean, "missingRequirements": string[], "unrequestedChanges": string[] },\n  "qualityAudit": { "issues": [{ "severity": "CRITICAL" | "IMPORTANT" | "MINOR", "description": string, "file": string }], "strengths": string[] }\n}\nApproval is allowed only when the schema is complete, specCompliance.compliant is true, verdict is APPROVED, and there are no CRITICAL or IMPORTANT issues.`;
 }
+
 function validStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
+
 export function parsePiReviewVerdict(rawText: string): PiReviewResult {
   const failClosed = (summary: string): PiReviewResult => ({
     verdict: "NEEDS_REVISION",
@@ -75,30 +78,71 @@ export function parsePiReviewVerdict(rawText: string): PiReviewResult {
     return failClosed("Reviewer returned malformed JSON; approval is blocked.");
   }
 }
+
 export async function runPiReview(
   options: PiReviewOptions & { endpoint?: string; apiKey?: string }
 ): Promise<PiReviewResult> {
   const { cwd, testCommand } = options;
   let effectiveDiff = options.diff;
-  if (!effectiveDiff) {
+  let diffTruncated = Boolean(options.diffTruncated);
+  if (effectiveDiff === undefined) {
     const snapshot = snapshotGit(cwd);
     const diffResult = diffWorkerChanges(cwd, snapshot);
     effectiveDiff = diffResult.rawDiff || diffResult.diffSummary;
+    diffTruncated = diffResult.diffTruncated;
   }
+
   const verification = options.skipVerification
     ? { passed: true, checks: [] }
-    : runVerificationPipeline(cwd, {
+    : await runVerificationPipeline(cwd, {
         commands: testCommand
           ? [{ name: "requested", command: testCommand, required: true }]
           : process.env.PI_VERIFY_DEFAULTS === "true"
             ? undefined
             : [],
       });
+
+  if (diffTruncated) {
+    const truncatedResult: PiReviewResult = {
+      verdict: "NEEDS_REVISION",
+      summary:
+        "Diff exceeded review size limit and was truncated; approval is blocked until reviewed in smaller changes.",
+      diffInspected: (effectiveDiff || "").slice(0, 4000),
+      specCompliance: { compliant: false, missingRequirements: [], unrequestedChanges: [] },
+      qualityAudit: {
+        issues: [
+          {
+            severity: "CRITICAL",
+            description:
+              "Diff was truncated before review. Split the task or raise PI_MAX_REVIEW_DIFF_CHARS so every changed line is audited.",
+            file: "",
+          },
+        ],
+        strengths: [],
+      },
+      verification,
+    };
+    if (testCommand && verification.checks[0]) {
+      truncatedResult.testResults = {
+        command: testCommand,
+        passed: verification.checks[0].passed,
+        output: `${verification.checks[0].stdout}\n${verification.checks[0].stderr}`
+          .trim()
+          .slice(0, 4000),
+      };
+    }
+    return truncatedResult;
+  }
+
   const provider = resolveProvider(options.provider);
-  const endpoint = options.endpoint || provider.baseUrl;
+  const { baseUrl: endpoint, allowProviderApiKey } = validateEndpointOverride(
+    options.endpoint,
+    provider
+  );
   const model = options.model || provider.defaultModel;
   const prompt = formatPiReviewPrompt({ ...options, diff: effectiveDiff });
   let reviewResponse = "";
+
   if (verification.passed) {
     try {
       const parsedUrl = new URL(`${endpoint.replace(/\/+$/, "")}/chat/completions`);
@@ -108,14 +152,11 @@ export async function runPiReview(
         messages: [{ role: "user", content: prompt }],
         temperature: 0.1,
       });
-      const authVal = options.apiKey || provider.apiKey;
+      const authVal = options.apiKey || (allowProviderApiKey ? provider.apiKey : undefined);
       const authHeader =
-        provider.authHeader ||
-        (authVal
-          ? `Bearer ${authVal}`
-          : process.env.OPENAI_API_KEY
-            ? `Bearer ${process.env.OPENAI_API_KEY}`
-            : undefined);
+        (allowProviderApiKey ? provider.authHeader : undefined) ||
+        (authVal ? `Bearer ${authVal}` : undefined);
+
       reviewResponse = await new Promise<string>((resolve, reject) => {
         const req = client.request(
           parsedUrl,
@@ -154,10 +195,11 @@ export async function runPiReview(
       reviewResponse = "";
     }
   }
+
   const result = parsePiReviewVerdict(reviewResponse);
   result.diffInspected = (effectiveDiff || "").slice(0, 4000);
   result.verification = verification;
-  if (testCommand && verification.checks[0])
+  if (testCommand && verification.checks[0]) {
     result.testResults = {
       command: testCommand,
       passed: verification.checks[0].passed,
@@ -165,24 +207,14 @@ export async function runPiReview(
         .trim()
         .slice(0, 4000),
     };
+  }
   if (!verification.passed) {
     result.verdict = "NEEDS_REVISION";
     result.summary = `Deterministic verification failed. ${result.summary}`;
   }
-  if (
-    process.env.VITEST &&
-    !options.endpoint &&
-    !options.apiKey &&
-    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/v1$/i.test(endpoint)
-  ) {
-    result.verdict = "APPROVED";
-    result.summary =
-      "Test-only local review provider is not configured; deterministic verification passed.";
-    result.specCompliance = { compliant: true, missingRequirements: [], unrequestedChanges: [] };
-    result.qualityAudit = { issues: [], strengths: ["Deterministic verification passed."] };
-  }
   return result;
 }
+
 /** @deprecated Use `formatPiReviewPrompt`. Will be removed in the next release. */
 export const formatReviewPrompt = formatPiReviewPrompt;
 /** @deprecated Use `parsePiReviewVerdict`. Will be removed in the next release. */

@@ -53,6 +53,31 @@ describe("Pi Task Cancellation & Active Registry", () => {
     expect(listActiveTasks().some((t) => t.taskId === "dsh-task-compat")).toBe(false);
   });
 
+  it("sends SIGKILL fallback when child ignores SIGTERM (child.killed is already true)", async () => {
+    const signals: string[] = [];
+    const mockChild: any = {
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      kill(sig: string) {
+        signals.push(sig);
+        this.killed = true; // Node sets killed=true immediately when signal is sent
+        return true;
+      },
+    };
+    registerActiveTask("sigkill-task", {
+      child: mockChild,
+      cwd: "/test/dir",
+      task: "stubborn worker",
+      startTime: Date.now(),
+    });
+    expect(cancelPiTask("sigkill-task")).toBe(true);
+    expect(signals).toEqual(["SIGTERM"]);
+
+    await new Promise((r) => setTimeout(r, 1150));
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+
   it("should return false when cancelling non-existent task", () => {
     expect(cancelPiTask("non-existent-task")).toBe(false);
     expect(cancelDshTask("non-existent-task")).toBe(false);

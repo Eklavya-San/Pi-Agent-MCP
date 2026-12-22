@@ -3,7 +3,13 @@ import { fileURLToPath } from "url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { runPiTask, cancelPiTask, listActiveTasks } from "./runner.js";
+import {
+  applyTaskWorktree,
+  cancelPiTask,
+  discardTaskWorktree,
+  listActiveTasks,
+  runPiTask,
+} from "./runner.js";
 import { runPiDoctor } from "./doctor.js";
 import { listProviders } from "./providers.js";
 import { runPiReview } from "./review.js";
@@ -13,7 +19,7 @@ export const TOOLS = [
   {
     name: "pi_run_task",
     description:
-      "Dispatch an autonomous coding task to the Pi Coding Agent in headless mode. Operates directly on the specified repository, reasons autonomously, creates/edits files, executes bash commands, tracks multi-repo git diffs, and returns structured execution results with $0 front-end token burn.",
+      "Dispatch an autonomous coding task to the Pi Coding Agent in headless mode inside an isolated git worktree (.pi/worktrees/<task-id>). Runs verification checks and fail-closed review, retains the worktree, and returns worktreePath, diff, and warnings for explicit pi_apply_task or pi_discard_task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -123,6 +129,40 @@ export const TOOLS = [
     },
   },
   {
+    name: "pi_apply_task",
+    description:
+      "Apply changes (tracked diffs and new untracked files) from a retained task worktree into the primary working tree and remove the worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "ID of the task whose worktree should be applied.",
+        },
+        force: {
+          type: "boolean",
+          description: "Allow applying even when the primary working tree has uncommitted changes.",
+        },
+      },
+      required: ["taskId"],
+    },
+  },
+  {
+    name: "pi_discard_task",
+    description:
+      "Remove a retained task worktree without applying its changes and mark the task discarded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "ID of the task whose worktree should be discarded.",
+        },
+      },
+      required: ["taskId"],
+    },
+  },
+  {
     name: "pi_web_start",
     description:
       "Start the Pi Agent visual Web UI dashboard companion in the background as a detached daemon (default port: 7081).",
@@ -186,10 +226,6 @@ export const TOOLS = [
         model: {
           type: "string",
           description: "Optional model override.",
-        },
-        endpoint: {
-          type: "string",
-          description: "Optional model endpoint override URL.",
         },
         timeoutMs: {
           type: "number",
@@ -268,10 +304,6 @@ export const TOOLS = [
         model: {
           type: "string",
           description: "Optional model override for the review evaluator.",
-        },
-        endpoint: {
-          type: "string",
-          description: "Optional model endpoint override URL.",
         },
       },
       required: ["cwd", "brief"],
@@ -468,6 +500,38 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           model,
           endpoint,
         });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "pi_apply_task": {
+        const { taskId, force } = (args || {}) as any;
+        if (!taskId) {
+          throw new Error("Missing required argument 'taskId'.");
+        }
+        const result = applyTaskWorktree(taskId, Boolean(force));
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "pi_discard_task": {
+        const { taskId } = (args || {}) as any;
+        if (!taskId) {
+          throw new Error("Missing required argument 'taskId'.");
+        }
+        const result = discardTaskWorktree(taskId);
         return {
           content: [
             {

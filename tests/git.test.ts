@@ -72,3 +72,38 @@ describe("Multi-Repo Git Traversal", () => {
     expect(diff.diffSummary).not.toBe("Unable to calculate git diff");
   });
 });
+
+describe("Untracked files and diff truncation tracking", () => {
+  it("includes new untracked files in rawDiff and flags truncated diffs", () => {
+    const dir = join(process.cwd(), "tests", `scratch-untracked-${Date.now()}`);
+    const savedMax = process.env.PI_MAX_REVIEW_DIFF_CHARS;
+    mkdirSync(dir, { recursive: true });
+    try {
+      execSync("git init -b main", { cwd: dir, stdio: "ignore" });
+      execSync("git config user.email test@example.com", { cwd: dir });
+      execSync("git config user.name Test", { cwd: dir });
+      writeFileSync(join(dir, "base.txt"), "base\n", "utf-8");
+      execSync("git add base.txt", { cwd: dir });
+      execSync("git commit -m initial", { cwd: dir, stdio: "ignore" });
+
+      const before = snapshotGit(dir);
+      writeFileSync(join(dir, "new.js"), "export const secret = 42;\n", "utf-8");
+
+      const full = diffWorkerChanges(dir, before);
+      expect(full.filesChanged).toContain("new.js");
+      expect(full.rawDiff).toContain("new file mode 100644");
+      expect(full.rawDiff).toContain("+export const secret = 42;");
+      expect(full.diffTruncated).toBe(false);
+
+      process.env.PI_MAX_REVIEW_DIFF_CHARS = "16";
+      const truncated = diffWorkerChanges(dir, before);
+      expect(truncated.diffTruncated).toBe(true);
+      expect(truncated.rawDiff.length).toBe(16);
+      expect(truncated.diffTotalBytes).toBeGreaterThan(16);
+    } finally {
+      if (savedMax === undefined) delete process.env.PI_MAX_REVIEW_DIFF_CHARS;
+      else process.env.PI_MAX_REVIEW_DIFF_CHARS = savedMax;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -28,6 +28,7 @@ describe("startup stale-lock and leftover worktree cleanup", () => {
     origTtl = process.env.PI_ORPHAN_WORKTREE_TTL_MS;
     process.env.PI_TASK_STORE = storeFile;
     delete process.env.PI_ORPHAN_WORKTREE_TTL_MS;
+    delete process.env.PI_CLEANUP_ON_APPROVE;
   });
 
   afterEach(() => {
@@ -35,6 +36,7 @@ describe("startup stale-lock and leftover worktree cleanup", () => {
     else process.env.PI_TASK_STORE = origStore;
     if (origTtl === undefined) delete process.env.PI_ORPHAN_WORKTREE_TTL_MS;
     else process.env.PI_ORPHAN_WORKTREE_TTL_MS = origTtl;
+    delete process.env.PI_CLEANUP_ON_APPROVE;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -87,16 +89,24 @@ describe("startup stale-lock and leftover worktree cleanup", () => {
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(join(lockDir, "owner"), "999999\n1\n", "utf-8");
 
+    // By default APPROVED worktrees are retained until explicitly applied/discarded
     const summary = sweepStaleResources();
     expect(summary.clearedLocks).toBe(1);
     expect(summary.recoveredTasks).toBe(1);
-    expect(summary.removedWorktrees).toBe(1);
+    expect(summary.removedWorktrees).toBe(0);
     expect(existsSync(lockDir)).toBe(false);
     expect(getTask("interrupted-1")?.status).toBe("FAILED");
+    expect(existsSync(approvedWt.path)).toBe(true);
+    expect(existsSync(failedWt.path)).toBe(true);
+
+    // Opting into PI_CLEANUP_ON_APPROVE removes approved worktrees on sweep
+    process.env.PI_CLEANUP_ON_APPROVE = "true";
+    const approvedSweep = sweepStaleResources();
+    expect(approvedSweep.removedWorktrees).toBe(1);
     expect(existsSync(approvedWt.path)).toBe(false);
     expect(existsSync(failedWt.path)).toBe(true);
 
-    // Now test TTL pruning for old failed worktrees
+    // TTL pruning removes old failed worktrees
     process.env.PI_ORPHAN_WORKTREE_TTL_MS = "100";
     const secondSweep = sweepStaleResources();
     expect(secondSweep.removedWorktrees).toBe(1);

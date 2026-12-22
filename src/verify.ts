@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sanitizedEnvironment } from "./security.js";
 import { evaluateCommandPolicy } from "./command-policy.js";
 import { loadRepoConfig } from "./repo-config.js";
+import { resolveSandboxCommandInvocation } from "./sandbox.js";
 
 export interface VerificationCheck {
   name: string;
@@ -27,6 +28,8 @@ export interface VerificationCommand {
   command: string;
   required: boolean;
 }
+
+const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 
 function hasScript(cwd: string, name: string): boolean {
   try {
@@ -103,7 +106,7 @@ function detectLanguageChecks(cwd: string): VerificationCommand[] {
     checks.push({ name: "gradle-test", command: `${wrapper} test`, required: true });
   }
 
-  // Make (only add if nothing more specific matched or Makefile explicitly has test:)
+  // Make (only add if nothing more specific matched and Makefile explicitly has test:)
   if (checks.length === 0 && hasMakefileTestTarget(cwd)) {
     checks.push({ name: "make-test", command: "make test", required: true });
   }
@@ -126,59 +129,161 @@ export function defaultVerificationCommands(cwd: string): VerificationCommand[] 
   return checks;
 }
 
-export function runVerificationPipeline(
-  cwd: string,
-  options: {
-    timeoutMs?: number;
-    commands?: Array<{ name: string; command: string; required?: boolean }>;
-  } = {}
-): VerificationResult {
-  const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 120000, 15 * 60 * 1000));
-  const commands = options.commands || defaultVerificationCommands(cwd);
-  const checks: VerificationCheck[] = [];
+function killProcess(child: ReturnType<typeof spawn>): void {
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+  const killer = setTimeout(() => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    } catch {}
+  }, 2000);
+  killer.unref();
+}
 
-  for (const definition of commands) {
-    const started = Date.now();
-    const policyDecision = evaluateCommandPolicy(definition.command);
-    if (!policyDecision.allowed) {
-      checks.push({
+function runCheckAsync(
+  cwd: string,
+  definition: { name: string; command: string; required?: boolean },
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<VerificationCheck> {
+  const started = Date.now();
+
+  if (signal?.aborted) {
+    return Promise.resolve({
+      name: definition.name,
+      command: definition.command,
+      required: definition.required !== false,
+      passed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: "Verification cancelled",
+      durationMs: 0,
+      timedOut: false,
+    });
+  }
+
+  const policyDecision = evaluateCommandPolicy(definition.command);
+  if (!policyDecision.allowed) {
+    return Promise.resolve({
+      name: definition.name,
+      command: definition.command,
+      required: definition.required !== false,
+      passed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: `Blocked by command policy: ${policyDecision.reason}`,
+      durationMs: Date.now() - started,
+      timedOut: false,
+    });
+  }
+
+  return new Promise<VerificationCheck>((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+
+    let invocation;
+    try {
+      invocation = resolveSandboxCommandInvocation(definition.command, sanitizedEnvironment(), cwd);
+    } catch (err: any) {
+      resolve({
         name: definition.name,
         command: definition.command,
         required: definition.required !== false,
         passed: false,
         exitCode: null,
         stdout: "",
-        stderr: `Blocked by command policy: ${policyDecision.reason}`,
+        stderr: `Sandbox configuration error: ${err?.message || String(err)}`,
         durationMs: Date.now() - started,
         timedOut: false,
       });
-      if (definition.required !== false) break;
-      continue;
+      return;
     }
 
-    const result = spawnSync(definition.command, {
-      cwd,
-      encoding: "utf-8",
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-      env: sanitizedEnvironment(),
-      shell: true,
+    const child =
+      invocation.mode === "docker"
+        ? spawn(invocation.command, invocation.args, {
+            cwd,
+            env: invocation.env,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+        : spawn(invocation.command, {
+            cwd,
+            env: invocation.env,
+            shell: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+
+    const onAbort = () => {
+      aborted = true;
+      killProcess(child);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcess(child);
+    }, timeoutMs);
+    timer.unref();
+
+    const finish = (exitCode: number | null, errMessage?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      const effectiveStderr = aborted
+        ? "Verification cancelled"
+        : (stderr || errMessage || "").slice(0, 12000);
+      resolve({
+        name: definition.name,
+        command: definition.command,
+        required: definition.required !== false,
+        passed: !timedOut && !aborted && exitCode === 0,
+        exitCode,
+        stdout: stdout.slice(0, 12000),
+        stderr: effectiveStderr,
+        durationMs: Date.now() - started,
+        timedOut,
+      });
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < MAX_BUFFER_BYTES) stdout += chunk.toString("utf-8");
     });
-    const timedOut = Boolean(
-      result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT"
-    );
-    checks.push({
-      name: definition.name,
-      command: definition.command,
-      required: definition.required !== false,
-      passed: !timedOut && result.status === 0,
-      exitCode: typeof result.status === "number" ? result.status : null,
-      stdout: String(result.stdout || "").slice(0, 12000),
-      stderr: String(result.stderr || result.error?.message || "").slice(0, 12000),
-      durationMs: Date.now() - started,
-      timedOut,
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_BUFFER_BYTES) stderr += chunk.toString("utf-8");
     });
-    if (definition.required !== false && (timedOut || result.status !== 0)) break;
+    child.on("close", (code) => finish(typeof code === "number" ? code : null));
+    child.on("error", (err) => finish(null, err.message));
+  });
+}
+
+/**
+ * Executes verification checks asynchronously (so MCP stdio, cancellation, and
+ * Web UI remain responsive). When `PI_SANDBOX_MODE=docker`, checks run inside
+ * the hardened container with `--network none`.
+ */
+export async function runVerificationPipeline(
+  cwd: string,
+  options: {
+    timeoutMs?: number;
+    commands?: Array<{ name: string; command: string; required?: boolean }>;
+    signal?: AbortSignal;
+  } = {}
+): Promise<VerificationResult> {
+  const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 120000, 15 * 60 * 1000));
+  const commands = options.commands || defaultVerificationCommands(cwd);
+  const checks: VerificationCheck[] = [];
+
+  for (const definition of commands) {
+    const check = await runCheckAsync(cwd, definition, timeoutMs, options.signal);
+    checks.push(check);
+    if (definition.required !== false && !check.passed) break;
   }
 
   return { passed: checks.every((check) => !check.required || check.passed), checks };

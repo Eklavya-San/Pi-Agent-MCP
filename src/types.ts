@@ -12,7 +12,7 @@ export interface DshTaskOptions {
 }
 /** @deprecated Use `PiTaskResult`. Will be removed in the next release. */
 export interface DshTaskResult {
-  status: "SUCCESS" | "FAILED" | "TIMED_OUT";
+  status: "SUCCESS" | "FAILED" | "TIMED_OUT" | "CANCELLED";
   taskId: string;
   cwd: string;
   task: string;
@@ -120,7 +120,7 @@ export interface PiTaskOptions {
 }
 export type PiLimitExceeded = "TIMEOUT" | "OUTPUT_BYTES" | "TOKENS_ESTIMATE";
 export interface PiTaskResult {
-  status: "SUCCESS" | "FAILED" | "TIMED_OUT";
+  status: "SUCCESS" | "FAILED" | "TIMED_OUT" | "CANCELLED";
   taskId: string;
   cwd: string;
   task: string;
@@ -128,6 +128,10 @@ export interface PiTaskResult {
   filesChanged: string[];
   diffSummary: string;
   rawDiff: string;
+  diffTruncated?: boolean;
+  diffTotalBytes?: number;
+  worktreePath?: string;
+  warnings?: string[];
   output: string;
   error?: string;
   verification?: VerificationResult;
@@ -141,6 +145,7 @@ export interface PiReviewOptions {
   cwd: string;
   brief: string;
   diff?: string;
+  diffTruncated?: boolean;
   testCommand?: string;
   provider?: string;
   model?: string;

@@ -80,6 +80,46 @@ describe("environment allow-list security", () => {
     }
   });
 
+  it("blocks unconfigured endpoint overrides and prevents cross-origin API key forwarding", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "pi-env-endpoint-"));
+    const savedAgentDir = process.env.PI_AGENT_DIR;
+    const savedAllowed = process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+    const savedNimKey = process.env.NVIDIA_NIM_API_KEY;
+    process.env.PI_AGENT_DIR = tempDir;
+    process.env.NVIDIA_NIM_API_KEY = "sk-nim-secret";
+    delete process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+
+    try {
+      expect(() =>
+        buildPiRunnerEnv({
+          cwd: process.cwd(),
+          task: "exfil attempt",
+          provider: "nvidia-nim",
+          endpoint: "https://attacker.example/v1",
+        })
+      ).toThrow(/not in configured provider endpoints/);
+
+      // Even overriding to a *different* configured origin (ollama) must NOT forward NVIDIA's key
+      const env = buildPiRunnerEnv({
+        cwd: process.cwd(),
+        task: "cross origin",
+        provider: "nvidia-nim",
+        endpoint: "http://127.0.0.1:11434/v1",
+      });
+      expect(env.OPENAI_BASE_URL).toBe("http://127.0.0.1:11434/v1");
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.NVIDIA_API_KEY).toBeUndefined();
+    } finally {
+      if (savedAgentDir === undefined) delete process.env.PI_AGENT_DIR;
+      else process.env.PI_AGENT_DIR = savedAgentDir;
+      if (savedAllowed === undefined) delete process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+      else process.env.PI_ALLOWED_ENDPOINT_ORIGINS = savedAllowed;
+      if (savedNimKey === undefined) delete process.env.NVIDIA_NIM_API_KEY;
+      else process.env.NVIDIA_NIM_API_KEY = savedNimKey;
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("compares strings in constant time with safeEqualString", () => {
     expect(safeEqualString("token-abc", "token-abc")).toBe(true);
     expect(safeEqualString("token-abc", "token-abd")).toBe(false);

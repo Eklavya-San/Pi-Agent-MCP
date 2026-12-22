@@ -115,3 +115,55 @@ export function listProviders(): Array<
     authConfigured: Boolean(apiKey),
   }));
 }
+
+function urlOriginOrNull(urlStr?: string): string | null {
+  if (!urlStr) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validates an optional endpoint override against configured provider origins
+ * (plus explicit `PI_ALLOWED_ENDPOINT_ORIGINS`). Fails closed on unconfigured
+ * origins and only allows forwarding `providerConfig.apiKey` when the override
+ * matches `providerConfig.baseUrl`'s exact origin.
+ */
+export function validateEndpointOverride(
+  endpoint: string | undefined,
+  providerConfig: ProviderConfig
+): { baseUrl: string; allowProviderApiKey: boolean } {
+  if (!endpoint) {
+    return { baseUrl: providerConfig.baseUrl, allowProviderApiKey: true };
+  }
+  const overrideOrigin = urlOriginOrNull(endpoint);
+  if (!overrideOrigin) {
+    throw new Error(`Invalid endpoint override URL: '${endpoint}'. Must be HTTP(S).`);
+  }
+
+  const allowedOrigins = new Set<string>();
+  for (const provider of getProviders()) {
+    const origin = urlOriginOrNull(provider.baseUrl);
+    if (origin) allowedOrigins.add(origin);
+  }
+  for (const entry of (process.env.PI_ALLOWED_ENDPOINT_ORIGINS || "").split(",")) {
+    const origin = urlOriginOrNull(entry.trim());
+    if (origin) allowedOrigins.add(origin);
+  }
+
+  if (!allowedOrigins.has(overrideOrigin)) {
+    throw new Error(
+      `Endpoint override origin '${overrideOrigin}' is not in configured provider endpoints or PI_ALLOWED_ENDPOINT_ORIGINS.`
+    );
+  }
+
+  const providerOrigin = urlOriginOrNull(providerConfig.baseUrl);
+  return {
+    baseUrl: endpoint,
+    allowProviderApiKey: Boolean(providerOrigin && overrideOrigin === providerOrigin),
+  };
+}

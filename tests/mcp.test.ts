@@ -9,6 +9,8 @@ describe("MCP Server Tools Registration & Routing", () => {
     const toolNames = TOOLS.map((t) => t.name);
 
     expect(toolNames).toContain("pi_run_task");
+    expect(toolNames).toContain("pi_apply_task");
+    expect(toolNames).toContain("pi_discard_task");
     expect(toolNames).toContain("pi_doctor");
     expect(toolNames).toContain("pi_list_providers");
     expect(toolNames).toContain("pi_cancel_task");
@@ -31,11 +33,18 @@ describe("MCP Server Tools Registration & Routing", () => {
   it("should have correct input schemas for pi_run_task and pi_review_task", () => {
     const runTool = TOOLS.find((t) => t.name === "pi_run_task");
     expect(runTool).toBeDefined();
+    expect(runTool?.description).toContain("isolated git worktree");
+    expect(runTool?.description).not.toContain("Operates directly on the specified repository");
     expect(runTool?.inputSchema.required).toEqual(["cwd", "task"]);
     expect(runTool?.inputSchema.properties).toHaveProperty("cwd");
     expect(runTool?.inputSchema.properties).toHaveProperty("task");
     expect(runTool?.inputSchema.properties).toHaveProperty("provider");
     expect(runTool?.inputSchema.properties).toHaveProperty("model");
+
+    const dshRunTool = TOOLS.find((t) => t.name === "dsh_run_task");
+    expect(dshRunTool?.inputSchema.properties).not.toHaveProperty("endpoint");
+    const dshReviewTool = TOOLS.find((t) => t.name === "dsh_review_task");
+    expect(dshReviewTool?.inputSchema.properties).not.toHaveProperty("endpoint");
 
     const reviewTool = TOOLS.find((t) => t.name === "pi_review_task");
     expect(reviewTool).toBeDefined();
@@ -57,6 +66,8 @@ describe("MCP Server Tools Registration & Routing", () => {
     const toolsResult = await client.listTools();
     const toolNames = toolsResult.tools.map((t) => t.name);
     expect(toolNames).toContain("pi_run_task");
+    expect(toolNames).toContain("pi_apply_task");
+    expect(toolNames).toContain("pi_discard_task");
     expect(toolNames).toContain("pi_doctor");
     expect(toolNames).toContain("pi_list_providers");
     expect(toolNames).toContain("dsh_run_task");

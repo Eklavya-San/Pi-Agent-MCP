@@ -12,6 +12,21 @@ export interface GitSnapshot {
   fileHashes?: Record<string, string>;
 }
 
+export interface WorkerDiffResult {
+  filesChanged: string[];
+  diffSummary: string;
+  rawDiff: string;
+  diffTruncated: boolean;
+  diffTotalBytes: number;
+}
+
+const DEFAULT_MAX_REVIEW_DIFF_CHARS = 64_000;
+
+function getMaxReviewDiffChars(): number {
+  const parsed = parseInt(process.env.PI_MAX_REVIEW_DIFF_CHARS || "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_REVIEW_DIFF_CHARS;
+}
+
 function toPosixPath(value: string): string {
   return value.replace(/\\/g, "/");
 }
@@ -20,7 +35,7 @@ function runGit(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf-8",
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
@@ -28,16 +43,52 @@ function hashText(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function statusFiles(status: string): string[] {
+function parseStatusEntries(status: string): Array<{ code: string; file: string }> {
   return status
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
     .filter(Boolean)
     .map((line) => {
+      const code = line.slice(0, 2);
       const payload = line.slice(3).trim();
       const chosen = payload.includes(" -> ") ? payload.split(" -> ").at(-1)! : payload;
-      return toPosixPath(chosen);
+      return { code, file: toPosixPath(chosen) };
     });
+}
+
+function statusFiles(status: string): string[] {
+  return parseStatusEntries(status).map((entry) => entry.file);
+}
+
+function formatUntrackedFileDiff(repoRoot: string, relFile: string): string {
+  const fullPath = resolve(repoRoot, relFile);
+  if (!existsSync(fullPath)) return "";
+  try {
+    const stat = statSync(fullPath);
+    if (!stat.isFile()) return "";
+    const buf = readFileSync(fullPath);
+    const isBinary = buf.includes(0);
+    if (isBinary) {
+      return (
+        `diff --git a/${relFile} b/${relFile}\n` +
+        `new file mode 100644\n` +
+        `Binary files /dev/null and b/${relFile} differ\n`
+      );
+    }
+    const text = buf.toString("utf-8");
+    const lines = text.length === 0 ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
+    const body = lines.map((line) => `+${line}`).join("\n");
+    return (
+      `diff --git a/${relFile} b/${relFile}\n` +
+      `new file mode 100644\n` +
+      `--- /dev/null\n` +
+      `+++ b/${relFile}\n` +
+      `@@ -0,0 +1,${lines.length} @@\n` +
+      `${body}${lines.length > 0 ? "\n" : ""}`
+    );
+  } catch {
+    return "";
+  }
 }
 
 function fileStateHash(root: string, file: string): string {
@@ -49,6 +100,21 @@ function fileStateHash(root: string, file: string): string {
     return hashText(runGit(root, ["diff", "HEAD", "--", file]));
   } catch {
     return "";
+  }
+}
+
+export function isWorkingTreeDirty(cwd: string): { dirty: boolean; entries: string[] } {
+  const root = findGitRoot(cwd);
+  if (!root) return { dirty: false, entries: [] };
+  try {
+    const status = runGit(root, ["status", "--porcelain=v1", "-uall"]);
+    const entries = status
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter(Boolean);
+    return { dirty: entries.length > 0, entries };
+  } catch {
+    return { dirty: false, entries: [] };
   }
 }
 
@@ -137,14 +203,18 @@ function committedFiles(root: string, beforeCommit: string): string[] {
   }
 }
 
-export function diffWorkerChanges(
-  cwd: string,
-  before: GitSnapshot
-): { filesChanged: string[]; diffSummary: string; rawDiff: string } {
+export function diffWorkerChanges(cwd: string, before: GitSnapshot): WorkerDiffResult {
   const repos =
     before.subRepos && before.subRepos.length > 0 ? before.subRepos : findGitRepositories(cwd);
-  if (repos.length === 0)
-    return { filesChanged: [], diffSummary: "No git repositories found in workspace", rawDiff: "" };
+  if (repos.length === 0) {
+    return {
+      filesChanged: [],
+      diffSummary: "No git repositories found in workspace",
+      rawDiff: "",
+      diffTruncated: false,
+      diffTotalBytes: 0,
+    };
+  }
   const allFilesChanged: string[] = [];
   const summaryParts: string[] = [];
   let combinedRawDiff = "";
@@ -160,15 +230,19 @@ export function diffWorkerChanges(
         return "";
       }
     })();
-    const currentFiles = statusFiles(currentStatus);
+    const currentEntries = parseStatusEntries(currentStatus);
     const changed = new Set<string>();
+    const changedUntracked: string[] = [];
     for (const file of committedFiles(repo, repos.length === 1 ? before.commit : "unknown"))
       changed.add(file);
-    for (const file of currentFiles) {
-      const currentHash = fileStateHash(repo, file);
-      const beforeKey = repos.length > 1 ? `${relPrefix}/${file}` : file;
+    for (const entry of currentEntries) {
+      const currentHash = fileStateHash(repo, entry.file);
+      const beforeKey = repos.length > 1 ? `${relPrefix}/${entry.file}` : entry.file;
       const beforeHash = before.fileHashes?.[beforeKey];
-      if (!repoBeforeFiles.has(file) || beforeHash !== currentHash) changed.add(file);
+      if (!repoBeforeFiles.has(entry.file) || beforeHash !== currentHash) {
+        changed.add(entry.file);
+        if (entry.code === "??") changedUntracked.push(entry.file);
+      }
     }
     for (const file of changed) {
       const display = relPrefix ? `${relPrefix}/${file}` : file;
@@ -180,7 +254,8 @@ export function diffWorkerChanges(
         repos.length === 1 && before.commit !== "unknown"
           ? runGit(repo, ["diff", "--stat", before.commit, "HEAD"]).trim()
           : "";
-      const stat = [committedStat, diffStat].filter(Boolean).join("\n");
+      const untrackedStat = changedUntracked.map((f) => ` ${f} | (new untracked file)`).join("\n");
+      const stat = [committedStat, diffStat, untrackedStat].filter(Boolean).join("\n");
       if (stat) summaryParts.push(relPrefix ? `[${relPrefix}]:\n${stat}` : stat);
     } catch {}
     try {
@@ -189,9 +264,16 @@ export function diffWorkerChanges(
         raw += runGit(repo, ["diff", before.commit, "HEAD"]);
       raw += runGit(repo, ["diff", "HEAD"]);
       raw += runGit(repo, ["diff", "--cached"]);
+      for (const newFile of changedUntracked) {
+        raw += formatUntrackedFileDiff(repo, newFile);
+      }
       if (raw) combinedRawDiff += (relPrefix ? `\n# Diff for ${relPrefix}\n` : "") + raw;
     } catch {}
   }
+
+  const maxChars = getMaxReviewDiffChars();
+  const diffTotalBytes = Buffer.byteLength(combinedRawDiff, "utf-8");
+  const diffTruncated = combinedRawDiff.length > maxChars;
   return {
     filesChanged: allFilesChanged,
     diffSummary:
@@ -199,7 +281,9 @@ export function diffWorkerChanges(
       (allFilesChanged.length > 0
         ? `${allFilesChanged.length} file(s) changed by worker`
         : "No worker git changes"),
-    rawDiff: combinedRawDiff.slice(0, 16000),
+    rawDiff: diffTruncated ? combinedRawDiff.slice(0, maxChars) : combinedRawDiff,
+    diffTruncated,
+    diffTotalBytes,
   };
 }
 
