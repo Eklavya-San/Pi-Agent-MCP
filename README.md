@@ -316,6 +316,20 @@ Copy-paste templates live in [`integrations/`](./integrations):
 
 ---
 
+## Benchmarks & Metrics
+
+Measure pass rate, reviewer-approval rate, repair rounds, duration, estimated paid tokens saved, and reviewer false-approval rate:
+
+```bash
+npm run benchmark -- --mode dry-run                              # Validate 20 tasks + 6 audit diffs (CI-safe)
+npm run benchmark -- --mode worker --provider ollama --model qwen2.5-coder:32b
+npm run benchmark -- --mode reviewer-audit --provider nvidia-nim --model nvidia/nemotron-3.5-lightning-30b-a3b
+```
+
+See [benchmarks/README.md](./benchmarks/README.md) for details and comparison table commands. Live metrics are also served at `GET /api/metrics` and shown on the Web Dashboard.
+
+---
+
 ## Development
 
 ```bash

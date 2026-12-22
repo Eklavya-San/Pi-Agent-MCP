@@ -15,6 +15,7 @@ import { loadPiConfig, setPiDefaultModel, savePiProvider } from "./pi-config.js"
 import { getDashboardHtml } from "./web-html.js";
 import { runPiDoctor } from "./doctor.js";
 import { safeEqualString } from "./security.js";
+import { computeAggregateMetrics } from "./metrics.js";
 
 export const taskEvents = new EventEmitter();
 taskEvents.setMaxListeners(100);
@@ -339,15 +340,22 @@ export function createWebServer(options: WebServerOptions = {}): http.Server {
       }
 
       if (req.method === "GET" && pathname === "/api/status") {
+        const persisted = listPersistedTasks(500);
         sendJson(res, 200, {
           running: true,
           host: bindHost,
           port: getPort(),
           activeTasks: listActiveTasks(),
-          history: listPersistedTasks(20),
+          history: persisted.slice(0, 20),
+          metrics: computeAggregateMetrics(persisted),
           piBinary: checkPiInstalled(),
           uptimeSec: Math.floor(process.uptime()),
         });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/metrics") {
+        sendJson(res, 200, computeAggregateMetrics(listPersistedTasks(500)));
         return;
       }
 

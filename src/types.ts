@@ -118,6 +118,12 @@ export interface PiTaskOptions {
   maxOutputBytes?: number;
   maxTokensEstimate?: number;
 }
+export interface TaskMetricsSummary {
+  repairRounds: number;
+  durationMs: number;
+  estimatedWorkerTokens: number;
+  estimatedPaidTokensSaved: number;
+}
 export type PiLimitExceeded = "TIMEOUT" | "OUTPUT_BYTES" | "TOKENS_ESTIMATE";
 export interface PiTaskResult {
   status: "SUCCESS" | "FAILED" | "TIMED_OUT" | "CANCELLED";
@@ -139,6 +145,7 @@ export interface PiTaskResult {
   iteration?: number;
   totalOutputBytes?: number;
   estimatedTokens?: number;
+  metrics?: TaskMetricsSummary;
   limitExceeded?: PiLimitExceeded;
 }
 export interface PiReviewOptions {

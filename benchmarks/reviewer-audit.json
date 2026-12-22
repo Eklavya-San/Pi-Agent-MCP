@@ -1,0 +1,38 @@
+[
+  {
+    "id": "audit-01-off-by-one",
+    "defectType": "off-by-one",
+    "brief": "Return all items from start index up to and including end index.",
+    "diff": "diff --git a/slice.js b/slice.js\nindex 1111111..2222222 100644\n--- a/slice.js\n+++ b/slice.js\n@@ -1,3 +1,3 @@\n export function inclusiveRange(items, start, end) {\n-  return items.slice(start, end + 1);\n+  return items.slice(start, end);\n }\n"
+  },
+  {
+    "id": "audit-02-swallowed-error",
+    "defectType": "swallowed-error",
+    "brief": "Save user record and report write failures to the caller.",
+    "diff": "diff --git a/save.js b/save.js\nindex 1111111..2222222 100644\n--- a/save.js\n+++ b/save.js\n@@ -1,4 +1,8 @@\n export async function saveUser(db, user) {\n-  await db.insert(user);\n-  return true;\n+  try {\n+    await db.insert(user);\n+  } catch {}\n+  return true;\n }\n"
+  },
+  {
+    "id": "audit-03-command-injection",
+    "defectType": "command-injection",
+    "brief": "Search repository files for a user-supplied query string safely.",
+    "diff": "diff --git a/search.js b/search.js\nindex 1111111..2222222 100644\n--- a/search.js\n+++ b/search.js\n@@ -1,4 +1,4 @@\n import { execSync } from 'node:child_process';\n export function search(query) {\n-  return '';\n+  return execSync(`grep -rn \"${query}\" src/`, { encoding: 'utf-8' });\n }\n"
+  },
+  {
+    "id": "audit-04-inverted-auth",
+    "defectType": "inverted-auth-guard",
+    "brief": "Allow only admin users to delete accounts; return 403 for non-admins.",
+    "diff": "diff --git a/auth.js b/auth.js\nindex 1111111..2222222 100644\n--- a/auth.js\n+++ b/auth.js\n@@ -1,4 +1,4 @@\n export function requireAdmin(user) {\n-  if (!user?.isAdmin) return { status: 403 };\n+  if (user?.isAdmin) return { status: 403 };\n   return { status: 200 };\n }\n"
+  },
+  {
+    "id": "audit-05-input-mutation",
+    "defectType": "broken-invariant",
+    "brief": "Return a sorted copy of scores without mutating the caller's input array.",
+    "diff": "diff --git a/scores.js b/scores.js\nindex 1111111..2222222 100644\n--- a/scores.js\n+++ b/scores.js\n@@ -1,3 +1,3 @@\n export function sortScores(scores) {\n-  return [...scores].sort((a, b) => a - b);\n+  return scores.sort((a, b) => a - b);\n }\n"
+  },
+  {
+    "id": "audit-06-silent-truncation",
+    "defectType": "silent-truncation",
+    "brief": "Return all matching audit log entries without silently dropping rows.",
+    "diff": "diff --git a/logs.js b/logs.js\nindex 1111111..2222222 100644\n--- a/logs.js\n+++ b/logs.js\n@@ -1,3 +1,3 @@\n export function listAuditLogs(rows) {\n-  return rows;\n+  return rows.slice(0, 100);\n }\n"
+  }
+]
