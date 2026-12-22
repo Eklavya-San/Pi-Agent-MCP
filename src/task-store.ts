@@ -40,6 +40,7 @@ export interface PersistedTask {
   error?: string;
   totalOutputBytes?: number;
   estimatedTokens?: number;
+  estimatedPaidTokensSaved?: number;
 }
 
 export interface StaleSweepSummary {

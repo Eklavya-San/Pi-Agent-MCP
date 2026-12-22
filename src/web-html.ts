@@ -143,7 +143,31 @@ export function getDashboardHtml(): string {
     <!-- TAB 1: LIVE WORKERS & LOGS                 -->
     <!-- ========================================== -->
     <div id="tab-content-workers" class="tab-pane space-y-6">
-      
+
+      <!-- Quality & Savings Metrics -->
+      <section class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div class="bg-obsidian-card border border-obsidian-border rounded-xl p-3">
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Pass Rate</div>
+          <div id="metric-pass-rate" class="text-lg font-bold text-emerald-400 mt-1">0%</div>
+        </div>
+        <div class="bg-obsidian-card border border-obsidian-border rounded-xl p-3">
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Review Approval</div>
+          <div id="metric-review-rate" class="text-lg font-bold text-sky-400 mt-1">0%</div>
+        </div>
+        <div class="bg-obsidian-card border border-obsidian-border rounded-xl p-3">
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Avg Repair Rounds</div>
+          <div id="metric-repair-rounds" class="text-lg font-bold text-amber-300 mt-1">0</div>
+        </div>
+        <div class="bg-obsidian-card border border-obsidian-border rounded-xl p-3">
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Avg Duration</div>
+          <div id="metric-avg-duration" class="text-lg font-bold text-slate-200 mt-1">0s</div>
+        </div>
+        <div class="bg-obsidian-card border border-obsidian-border rounded-xl p-3 col-span-2 sm:col-span-1">
+          <div class="text-[11px] uppercase tracking-wider text-slate-400">Tokens Saved (est.)</div>
+          <div id="metric-tokens-saved" class="text-lg font-bold text-indigo-300 mt-1">0</div>
+        </div>
+      </section>
+
       <!-- Active Worker Cards Container -->
       <section>
         <div class="flex items-center justify-between mb-3">
@@ -961,6 +985,23 @@ export function getDashboardHtml(): string {
       }
     }
 
+    async function fetchMetrics() {
+      try {
+        const res = await fetch('/api/metrics');
+        if (!res.ok) return;
+        const m = await res.json();
+        const set = (id, text) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = text;
+        };
+        set('metric-pass-rate', (m.passRate ?? 0) + '%');
+        set('metric-review-rate', (m.reviewApprovalRate ?? 0) + '%');
+        set('metric-repair-rounds', String(m.avgRepairRounds ?? 0));
+        set('metric-avg-duration', Math.round((m.avgDurationMs ?? 0) / 1000) + 's');
+        set('metric-tokens-saved', Number(m.totalEstimatedPaidTokensSaved ?? 0).toLocaleString());
+      } catch {}
+    }
+
     // SSE Connection to /api/events
     function connectEvents() {
       const portLabel = document.getElementById('port-label');
@@ -1052,6 +1093,7 @@ export function getDashboardHtml(): string {
           });
 
           showToast('Worker ' + evt.taskId + ' ' + (evt.status || 'finished'), evt.status === 'SUCCESS' ? 'success' : 'warn');
+          fetchMetrics();
           break;
 
         case 'task_cancelled':
@@ -1078,6 +1120,7 @@ export function getDashboardHtml(): string {
     window.addEventListener('DOMContentLoaded', () => {
       renderHistory();
       fetchConfig();
+      fetchMetrics();
       connectEvents();
     });
   </script>

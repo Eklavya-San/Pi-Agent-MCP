@@ -24,6 +24,7 @@ import { runPiReview } from "./review.js";
 import { sanitizedEnvironment } from "./security.js";
 import { resolveSandboxInvocation } from "./sandbox.js";
 import { loadRepoConfig } from "./repo-config.js";
+import { buildTaskMetrics } from "./metrics.js";
 import type {
   DshTaskOptions,
   DshTaskResult,
@@ -643,6 +644,16 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
           skipVerification: true,
         });
         result.review = review;
+        const totalDurationMs = Date.now() - taskStartTime;
+        const metrics = buildTaskMetrics({
+          brief: options.task,
+          diff: result.rawDiff,
+          output: result.output,
+          durationMs: totalDurationMs,
+          repairRounds: iteration - 1,
+          estimatedWorkerTokens: result.estimatedTokens ?? 0,
+        });
+        result.metrics = metrics;
         if (review.verdict === "APPROVED") {
           upsertTask({
             id: taskId,
@@ -651,11 +662,13 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
             cwd,
             worktree: result.worktreePath,
             finishedAt: Date.now(),
+            durationMs: totalDurationMs,
             retryCount: iteration - 1,
             changedFiles: result.filesChanged,
             reviewStatus: "APPROVED",
             totalOutputBytes,
             estimatedTokens: result.estimatedTokens,
+            estimatedPaidTokensSaved: metrics.estimatedPaidTokensSaved,
           });
           taskBaselines.delete(taskId);
           return result;
@@ -667,12 +680,14 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
           cwd,
           worktree: result.worktreePath,
           finishedAt: Date.now(),
+          durationMs: totalDurationMs,
           retryCount: iteration - 1,
           changedFiles: result.filesChanged,
           reviewStatus: "NEEDS_REVISION",
           error: review.summary,
           totalOutputBytes,
           estimatedTokens: result.estimatedTokens,
+          estimatedPaidTokensSaved: metrics.estimatedPaidTokensSaved,
         });
         if (iteration >= maxIterations) {
           result.status = "FAILED";
@@ -712,6 +727,16 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
     }
     taskBaselines.delete(taskId);
     cancelledTaskIds.delete(taskId);
+    if (result && !result.metrics) {
+      result.metrics = buildTaskMetrics({
+        brief: options.task,
+        diff: result.rawDiff,
+        output: result.output,
+        durationMs: Date.now() - taskStartTime,
+        repairRounds: Math.max(0, (result.iteration ?? 1) - 1),
+        estimatedWorkerTokens: result.estimatedTokens ?? 0,
+      });
+    }
     return result!;
   } catch (error) {
     taskBaselines.delete(taskId);

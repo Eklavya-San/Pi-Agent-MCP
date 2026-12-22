@@ -19,6 +19,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Removed the `VITEST` auto-approve shortcut from `src/review.ts`, corrected the `pi_run_task` tool description, and ran `npm audit fix` (resolving 12 of 13 advisories; only breaking `zod@4` remains).
 
 ### Added
+- **Benchmarks, metrics & reviewer audit (Phase 3):**
+  - Added `src/metrics.ts` computing pass rate, review approval rate, average repair rounds, average duration, estimated worker tokens, and estimated paid tokens saved (`chars / 4`, transparently labeled as an estimate), exposed on `PiTaskResult.metrics`, `GET /api/metrics`, `GET /api/status`, and the Web UI dashboard.
+  - Added 20 self-contained ESM benchmark tasks (`benchmarks/tasks.json`) across 5 categories (`bug-fix`, `refactor`, `security`, `algorithm`, `migration`) and 6 planted-bug reviewer-audit diffs (`benchmarks/reviewer-audit.json`).
+  - Added `src/benchmark.ts` (`npm run benchmark`) supporting `--mode dry-run`, `--mode worker`, `--mode reviewer-audit`, and `--mode compare`.
+  - Added `benchmarks/README.md`, `tests/metrics.test.ts`, and `tests/benchmark.test.ts`.
 - **Reliability & cross-platform reach (Phase 2):**
   - Added `windows-latest` to `.github/workflows/ci.yml` matrix (3 OSes × Node 20 & 22).
   - Added cross-platform Node scripts `scripts/setup.mjs` and `bin/pi-live.js` (with `setup.sh` and `bin/pi-live` kept as thin POSIX wrappers), pure-Node `PATH`/`PATHEXT` lookup in `src/pi-bin.ts`, `execFileSync` git calls in `src/git.ts`, cross-platform PID-file + `netstat`/`lsof` daemon management in `src/web.ts`, and `PI_WORKTREE_ROOT` + `core.longpaths` support in `src/worktree.ts`.

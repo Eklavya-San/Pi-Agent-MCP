@@ -1,0 +1,222 @@
+[
+  {
+    "id": "bug-01-pagination-slice",
+    "category": "bug-fix",
+    "title": "Fix off-by-one pagination slice",
+    "brief": "Fix paginate(items, page, pageSize) in paginate.js so 1-based pages return the exact slice, out-of-range pages return [], and invalid page/pageSize throw RangeError.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "paginate.js": "export function paginate(items, page, pageSize) {\n  const start = page * pageSize;\n  return items.slice(start, start + pageSize);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { paginate } from './paginate.js';\nassert.deepEqual(paginate([1,2,3,4,5], 1, 2), [1,2]);\nassert.deepEqual(paginate([1,2,3,4,5], 2, 2), [3,4]);\nassert.deepEqual(paginate([1,2,3,4,5], 3, 2), [5]);\nassert.deepEqual(paginate([1,2,3,4,5], 4, 2), []);\nassert.throws(() => paginate([1,2], 0, 2), RangeError);\nassert.throws(() => paginate([1,2], 1, 0), RangeError);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "bug-02-utc-day-diff",
+    "category": "bug-fix",
+    "title": "Fix UTC whole-day difference calculation",
+    "brief": "Fix daysBetween(isoA, isoB) in dates.js to compute exact signed UTC calendar-day differences ignoring time-of-day and DST shifts.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "dates.js": "export function daysBetween(isoA, isoB) {\n  return Math.floor((new Date(isoB) - new Date(isoA)) / 86400000);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { daysBetween } from './dates.js';\nassert.equal(daysBetween('2026-03-07T23:00:00Z', '2026-03-09T01:00:00Z'), 2);\nassert.equal(daysBetween('2026-01-10T10:00:00Z', '2026-01-10T22:00:00Z'), 0);\nassert.equal(daysBetween('2026-01-10T00:00:00Z', '2026-01-08T12:00:00Z'), -2);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "bug-03-deep-merge-proto",
+    "category": "bug-fix",
+    "title": "Block prototype pollution in deepMerge",
+    "brief": "Update deepMerge(target, source) in merge.js to ignore __proto__, constructor, and prototype keys and avoid mutating the input target object.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "merge.js": "export function deepMerge(target, source) {\n  for (const key of Object.keys(source)) {\n    if (source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])) {\n      target[key] = deepMerge(target[key] || {}, source[key]);\n    } else {\n      target[key] = source[key];\n    }\n  }\n  return target;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { deepMerge } from './merge.js';\nconst base = { a: { x: 1 } };\nconst payload = JSON.parse('{\"__proto__\":{\"polluted\":true},\"a\":{\"y\":2}}');\nconst merged = deepMerge(base, payload);\nassert.equal(({}).polluted, undefined);\nassert.deepEqual(merged, { a: { x: 1, y: 2 } });\nassert.deepEqual(base, { a: { x: 1 } });\nconsole.log('ok');\n"
+  },
+  {
+    "id": "bug-04-retry-backoff-cap",
+    "category": "bug-fix",
+    "title": "Cap exponential retry backoff delay",
+    "brief": "Fix computeBackoff(attempt, baseMs, maxMs) in backoff.js to compute baseMs * 2 ** (attempt - 1) capped at maxMs, throwing RangeError when attempt < 1 or baseMs < 0 or maxMs < 0.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "backoff.js": "export function computeBackoff(attempt, baseMs = 100, maxMs = 1000) {\n  return baseMs * 2 ** attempt;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { computeBackoff } from './backoff.js';\nassert.equal(computeBackoff(1, 100, 1000), 100);\nassert.equal(computeBackoff(2, 100, 1000), 200);\nassert.equal(computeBackoff(5, 100, 1000), 1000);\nassert.throws(() => computeBackoff(0, 100, 1000), RangeError);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "ref-01-callback-to-async",
+    "category": "refactor",
+    "title": "Convert callback loader to Promise/async API",
+    "brief": "Refactor loadUser(id, fetcher) in loader.js to return a Promise resolving to user data or rejecting with the fetcher error, preserving support for synchronous throws inside fetcher.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "loader.js": "export function loadUser(id, fetcher, cb) {\n  fetcher(id, (err, data) => {\n    if (err) cb(err);\n    else cb(null, data);\n  });\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { loadUser } from './loader.js';\nconst user = await loadUser(7, (id, cb) => setTimeout(() => cb(null, { id, name: 'Ada' }), 5));\nassert.deepEqual(user, { id: 7, name: 'Ada' });\nawait assert.rejects(() => loadUser(8, (_id, cb) => cb(new Error('boom'))), /boom/);\nawait assert.rejects(() => loadUser(9, () => { throw new Error('sync'); }), /sync/);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "ref-02-csv-parser",
+    "category": "refactor",
+    "title": "Parse quoted CSV fields properly",
+    "brief": "Implement parseCsvLine(line) in csv.js handling quoted fields containing commas and escaped double quotes (\"\"), trimming no significant inner whitespace.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "csv.js": "export function parseCsvLine(line) {\n  return line.split(',');\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { parseCsvLine } from './csv.js';\nassert.deepEqual(parseCsvLine('a,b,c'), ['a','b','c']);\nassert.deepEqual(parseCsvLine('\"a,b\",\"c\"\"d\",e'), ['a,b','c\"d','e']);\nassert.deepEqual(parseCsvLine('\"\",x,'), ['','x','']);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "ref-03-early-return-discount",
+    "category": "refactor",
+    "title": "Flatten discount calculation with clear rules",
+    "brief": "Refactor calculatePrice(amount, tier, coupon) in pricing.js: vip gets 20%, pro gets 10%, free gets 0%; coupon SAVE5 subtracts 5 after tier discount; final price never drops below 0 and rounds to 2 decimals.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "pricing.js": "export function calculatePrice(amount, tier, coupon) {\n  if (tier === 'vip') return amount * 0.8;\n  return amount;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { calculatePrice } from './pricing.js';\nassert.equal(calculatePrice(100, 'vip', 'SAVE5'), 75);\nassert.equal(calculatePrice(100, 'pro'), 90);\nassert.equal(calculatePrice(3, 'free', 'SAVE5'), 0);\nassert.equal(calculatePrice(19.99, 'pro'), 17.99);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "ref-04-schema-validator",
+    "category": "refactor",
+    "title": "Deduplicate field validation rules",
+    "brief": "Refactor validateProfile(input) in validate.js to return { valid: boolean, errors: string[] } checking non-empty string name, valid email containing @ and dot domain, and optional integer age between 0 and 150.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "validate.js": "export function validateProfile(input) {\n  return { valid: true, errors: [] };\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { validateProfile } from './validate.js';\nassert.equal(validateProfile({ name: 'Ada', email: 'ada@example.com', age: 30 }).valid, true);\nassert.equal(validateProfile({ name: 'Ada', email: 'ada@example.com' }).valid, true);\nassert.equal(validateProfile({ name: '', email: 'bad', age: -1 }).errors.length, 3);\nassert.equal(validateProfile({ name: 'Ada', email: 'a@b', age: 20.5 }).valid, false);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "sec-01-path-traversal",
+    "category": "security",
+    "title": "Prevent path traversal when resolving user paths",
+    "brief": "Fix resolveSafePath(rootDir, userPath) in safe-path.js to reject absolute paths, null bytes, and any path escaping rootDir, returning the resolved path inside rootDir.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "safe-path.js": "import path from 'node:path';\nexport function resolveSafePath(rootDir, userPath) {\n  return path.join(rootDir, userPath);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport path from 'node:path';\nimport { resolveSafePath } from './safe-path.js';\nconst root = path.resolve('sandbox');\nassert.equal(resolveSafePath(root, 'docs/a.txt'), path.resolve(root, 'docs/a.txt'));\nassert.throws(() => resolveSafePath(root, '../secret.txt'));\nassert.throws(() => resolveSafePath(root, path.resolve('other'))); \nassert.throws(() => resolveSafePath(root, 'ok.txt\\0.png'));\nconsole.log('ok');\n"
+  },
+  {
+    "id": "sec-02-safe-url-allowlist",
+    "category": "security",
+    "title": "Allow only https URLs matching host allowlist",
+    "brief": "Implement parseAllowedUrl(rawUrl, allowedHosts) in url-guard.js returning a URL object only for https: URLs whose lowercase hostname matches allowedHosts (exact or subdomain), throwing otherwise.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "url-guard.js": "export function parseAllowedUrl(rawUrl, allowedHosts) {\n  return new URL(rawUrl);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { parseAllowedUrl } from './url-guard.js';\nassert.equal(parseAllowedUrl('https://api.example.com/v1', ['example.com']).hostname, 'api.example.com');\nassert.throws(() => parseAllowedUrl('http://api.example.com/v1', ['example.com']));\nassert.throws(() => parseAllowedUrl('https://evil-example.com/', ['example.com']));\nassert.throws(() => parseAllowedUrl('javascript:alert(1)', ['example.com']));\nconsole.log('ok');\n"
+  },
+  {
+    "id": "sec-03-html-escape",
+    "category": "security",
+    "title": "Escape HTML special characters",
+    "brief": "Implement escapeHtml(str) in escape.js converting &, <, >, \", and ' to their HTML entities (&amp;, &lt;, &gt;, &quot;, &#39;), coercing null/undefined to empty string.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "escape.js": "export function escapeHtml(str) {\n  return String(str);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { escapeHtml } from './escape.js';\nassert.equal(escapeHtml('<script>alert(\"x\" & \\'y\\')</script>'), '&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;');\nassert.equal(escapeHtml(null), '');\nassert.equal(escapeHtml(undefined), '');\nconsole.log('ok');\n"
+  },
+  {
+    "id": "sec-04-constant-time-token",
+    "category": "security",
+    "title": "Compare bearer tokens in constant time",
+    "brief": "Replace naive string equality in tokensMatch(a, b) in auth.js with SHA-256 + crypto.timingSafeEqual, returning false for non-strings or empty values.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "auth.js": "export function tokensMatch(a, b) {\n  return a === b;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport fs from 'node:fs';\nimport { tokensMatch } from './auth.js';\nassert.equal(tokensMatch('abc123', 'abc123'), true);\nassert.equal(tokensMatch('abc123', 'abc124'), false);\nassert.equal(tokensMatch('short', 'much-longer'), false);\nassert.equal(tokensMatch('', ''), false);\nassert.equal(tokensMatch(null, 'a'), false);\nassert.match(fs.readFileSync('./auth.js', 'utf-8'), /timingSafeEqual/);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "alg-01-lru-cache",
+    "category": "algorithm",
+    "title": "Implement LRU cache eviction",
+    "brief": "Implement createLruCache(capacity) in lru.js with get(k) and set(k, v) updating recency on access/update and evicting the least-recently-used key when exceeding capacity.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "lru.js": "export function createLruCache(capacity) {\n  const map = new Map();\n  return { get: (k) => map.get(k), set: (k, v) => map.set(k, v) };\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { createLruCache } from './lru.js';\nconst cache = createLruCache(2);\ncache.set('a', 1);\ncache.set('b', 2);\nassert.equal(cache.get('a'), 1);\ncache.set('c', 3);\nassert.equal(cache.get('b'), undefined);\nassert.equal(cache.get('a'), 1);\nassert.equal(cache.get('c'), 3);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "alg-02-merge-intervals",
+    "category": "algorithm",
+    "title": "Merge overlapping numeric intervals",
+    "brief": "Implement mergeIntervals(intervals) in intervals.js returning sorted merged [start, end] pairs for overlapping or touching intervals without mutating the input array.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "intervals.js": "export function mergeIntervals(intervals) {\n  return intervals;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { mergeIntervals } from './intervals.js';\nconst input = [[5,7],[1,3],[2,4],[7,9]];\nassert.deepEqual(mergeIntervals(input), [[1,4],[5,9]]);\nassert.deepEqual(input, [[5,7],[1,3],[2,4],[7,9]]);\nassert.deepEqual(mergeIntervals([]), []);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "alg-03-semver-compare",
+    "category": "algorithm",
+    "title": "Compare semantic versions numerically",
+    "brief": "Implement compareSemver(a, b) in semver.js returning -1, 0, or 1 comparing major.minor.patch numerically (ignoring optional leading 'v').",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "semver.js": "export function compareSemver(a, b) {\n  return a < b ? -1 : a > b ? 1 : 0;\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { compareSemver } from './semver.js';\nassert.equal(compareSemver('1.9.0', '1.10.0'), -1);\nassert.equal(compareSemver('v2.0.0', '2.0.0'), 0);\nassert.equal(compareSemver('1.2.1', '1.2.0'), 1);\nassert.deepEqual(['1.10.0','1.2.0','1.1.9'].sort(compareSemver), ['1.1.9','1.2.0','1.10.0']);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "alg-04-topological-sort",
+    "category": "algorithm",
+    "title": "Topological sort with cycle detection",
+    "brief": "Implement topoSort(deps) in topo.js where deps maps each node to an array of prerequisite nodes it depends on; return a valid execution order or throw Error on cycles.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "topo.js": "export function topoSort(deps) {\n  return Object.keys(deps);\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { topoSort } from './topo.js';\nconst order = topoSort({ app: ['lib', 'ui'], ui: ['lib'], lib: [] });\nassert.ok(order.indexOf('lib') < order.indexOf('ui'));\nassert.ok(order.indexOf('ui') < order.indexOf('app'));\nassert.throws(() => topoSort({ a: ['b'], b: ['a'] }), /cycle/i);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "mig-01-named-exports",
+    "category": "migration",
+    "title": "Migrate object export bag to named ESM exports",
+    "brief": "Update math.js to export named functions add, subtract, and multiply directly (also keeping default export unnecessary or clean) so imports { add, subtract, multiply } work.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "math.js": "export default {\n  add: (a, b) => a + b,\n  subtract: (a, b) => a - b,\n  multiply: (a, b) => a * b,\n};\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { add, subtract, multiply } from './math.js';\nassert.equal(add(2, 3), 5);\nassert.equal(subtract(7, 4), 3);\nassert.equal(multiply(3, 5), 15);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "mig-02-emitter-unsubscribe",
+    "category": "migration",
+    "title": "Return unsubscribe function from on()",
+    "brief": "Update createBus() in bus.js so bus.on(event, fn) returns an unsubscribe function that removes only that listener, and emit(event, payload) delivers payloads in registration order.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "bus.js": "export function createBus() {\n  const map = new Map();\n  return {\n    on(event, fn) {\n      const list = map.get(event) || [];\n      list.push(fn);\n      map.set(event, list);\n    },\n    emit(event, payload) {\n      for (const fn of map.get(event) || []) fn(payload);\n    },\n  };\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { createBus } from './bus.js';\nconst bus = createBus();\nconst seen = [];\nconst off = bus.on('ping', (x) => seen.push('a:' + x));\nbus.on('ping', (x) => seen.push('b:' + x));\nbus.emit('ping', 1);\noff();\nbus.emit('ping', 2);\nassert.deepEqual(seen, ['a:1', 'b:1', 'b:2']);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "mig-03-structured-error",
+    "category": "migration",
+    "title": "Preserve cause and code in AppError",
+    "brief": "Update AppError in errors.js to extend Error with name = 'AppError', code, statusCode, and native Error cause option support.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "errors.js": "export class AppError extends Error {\n  constructor(message) {\n    super(message);\n  }\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { AppError } from './errors.js';\nconst root = new Error('disk full');\nconst err = new AppError('save failed', { code: 'E_SAVE', statusCode: 500, cause: root });\nassert.equal(err.name, 'AppError');\nassert.equal(err.code, 'E_SAVE');\nassert.equal(err.statusCode, 500);\nassert.equal(err.cause, root);\nconsole.log('ok');\n"
+  },
+  {
+    "id": "mig-04-crlf-line-splitter",
+    "category": "migration",
+    "title": "Handle CRLF and partial chunks in line splitter",
+    "brief": "Implement createLineSplitter() in lines.js with push(chunk) returning complete lines (stripping trailing \\r) and flush() returning any remaining non-empty partial line.",
+    "verifyCommand": "node check.mjs",
+    "files": {
+      "lines.js": "export function createLineSplitter() {\n  return {\n    push(chunk) { return chunk.split('\\n'); },\n    flush() { return []; },\n  };\n}\n"
+    },
+    "checkScript": "import assert from 'node:assert/strict';\nimport { createLineSplitter } from './lines.js';\nconst s = createLineSplitter();\nassert.deepEqual(s.push('hel'), []);\nassert.deepEqual(s.push('lo\\r\\nwor'), ['hello']);\nassert.deepEqual(s.push('ld\\nlast'), ['world']);\nassert.deepEqual(s.flush(), ['last']);\nassert.deepEqual(s.flush(), []);\nconsole.log('ok');\n"
+  }
+]
