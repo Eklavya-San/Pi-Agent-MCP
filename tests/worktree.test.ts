@@ -51,6 +51,24 @@ describe("task git worktrees", () => {
     expect(() => createTaskWorktree(repo, "../escape")).toThrow(/Invalid task id/);
   });
 
+  it("supports external PI_WORKTREE_ROOT for shorter Windows paths", () => {
+    const repo = createRepo();
+    const externalRoot = mkdtempSync(join(tmpdir(), "pi-wt-ext-"));
+    const saved = process.env.PI_WORKTREE_ROOT;
+    process.env.PI_WORKTREE_ROOT = externalRoot;
+    try {
+      const worktree = createTaskWorktree(repo, "short-id");
+      expect(worktree.path.startsWith(resolve(externalRoot))).toBe(true);
+      expect(existsSync(worktree.path)).toBe(true);
+      removeTaskWorktree(worktree, true);
+      expect(existsSync(worktree.path)).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.PI_WORKTREE_ROOT;
+      else process.env.PI_WORKTREE_ROOT = saved;
+      rmSync(externalRoot, { recursive: true, force: true });
+    }
+  });
+
   it("preserves a failed worktree until explicitly removed", () => {
     const repo = createRepo();
     const worktree = createTaskWorktree(repo, "failed-task");

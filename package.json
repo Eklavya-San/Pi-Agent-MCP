@@ -5,7 +5,7 @@
   "main": "build/mcp.js",
   "bin": {
     "pi-agent-mcp": "./build/mcp.js",
-    "pi-live": "./bin/pi-live"
+    "pi-live": "./bin/pi-live.js"
   },
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
     "start": "node build/mcp.js",
     "web": "node build/web.js",
     "doctor": "node build/doctor.js",
-    "setup": "./scripts/setup.sh",
+    "setup": "node ./scripts/setup.mjs",
     "lint": "eslint src tests",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",

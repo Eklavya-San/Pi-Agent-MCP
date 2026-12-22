@@ -114,7 +114,7 @@ describe("Review Engine (runPiReview & parsers)", () => {
       cwd: process.cwd(),
       brief: "Ensure authentication works",
       diff: "change",
-      testCommand: "node -e 'process.exit(1)'",
+      testCommand: 'node -e "process.exit(1)"',
       endpoint: mockEndpoint,
     });
     expect(result.testResults?.passed).toBe(false);

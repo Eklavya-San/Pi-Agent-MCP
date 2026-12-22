@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Reliability & cross-platform reach (Phase 2):**
+  - Added `windows-latest` to `.github/workflows/ci.yml` matrix (3 OSes × Node 20 & 22).
+  - Added cross-platform Node scripts `scripts/setup.mjs` and `bin/pi-live.js` (with `setup.sh` and `bin/pi-live` kept as thin POSIX wrappers), pure-Node `PATH`/`PATHEXT` lookup in `src/pi-bin.ts`, `execFileSync` git calls in `src/git.ts`, cross-platform PID-file + `netstat`/`lsof` daemon management in `src/web.ts`, and `PI_WORKTREE_ROOT` + `core.longpaths` support in `src/worktree.ts`.
+  - Added `.pi-agent.json` schema-validated repo configuration (`src/repo-config.ts`) and multi-language verification detection (`pytest`, `go test`/`go vet`, `cargo test`/`cargo check`, Maven, Gradle, Make, npm) in `src/verify.ts`, still enforced through `evaluateCommandPolicy()`.
+  - Added per-task wall-clock deadline, `maxOutputBytes`, and `maxTokensEstimate` caps in `src/runner.ts`, and fixed `runPiTask()` passing the untouched primary workspace into `runPiReview()` by adding `skipVerification: true`.
+  - Added `sweepStaleResources()` in `src/task-store.ts` to reclaim dead-PID locks immediately, recover interrupted tasks, clean leftover `APPROVED` worktrees, and optionally prune expired `FAILED`/`CANCELLED` worktrees via `PI_ORPHAN_WORKTREE_TTL_MS`.
+  - Added full cross-platform end-to-end loop test (`tests/e2e-loop.test.ts`) plus `tests/repo-config.test.ts` and `tests/task-recovery.test.ts`.
 - **Security hardening (Phase 1):**
   - Switched `sanitizedEnvironment()` in `src/security.ts` from a blocklist to a strict OS/runtime allow-list (with explicit opt-in via `PI_WORKER_ENV_ALLOWLIST`) plus constant-time `safeEqualString()` comparison.
   - Added `src/command-policy.ts` with built-in deny rules (`git push`, `rm -rf /`, piped `curl`/`wget` to shell, `mkfs`, `dd if=`, `shutdown`, `reboot`, fork bomb) and configurable allow/deny lists enforced in `src/verify.ts`.
