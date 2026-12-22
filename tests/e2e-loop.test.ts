@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
 import http from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resetRecoveryState, runPiTask } from "../src/runner.js";
+import {
+  applyTaskWorktree,
+  discardTaskWorktree,
+  resetRecoveryState,
+  runPiTask,
+} from "../src/runner.js";
 import { resetPiBinaryCache } from "../src/pi-bin.js";
 import { getTask } from "../src/task-store.js";
 
@@ -50,10 +55,7 @@ describe("end-to-end autonomous task loop", () => {
   beforeEach(async () => {
     tempRoot = mkdtempSync(join(tmpdir(), "pi-e2e-loop-"));
     repoDir = join(tempRoot, "repo");
-    execFileSync(process.execPath, [
-      "-e",
-      `require("node:fs").mkdirSync(${JSON.stringify(repoDir)}, { recursive: true })`,
-    ]);
+    mkdirSync(repoDir, { recursive: true });
     createTestRepo(repoDir);
 
     counterFile = join(tempRoot, "attempts.txt");
@@ -76,7 +78,6 @@ if (process.env.FAKE_PI_NOISY === "1") {
 
 const target = join(process.cwd(), "math.js");
 if (count === 1) {
-  // Iteration 1: introduce a failing edit so deterministic verification rejects it
   writeFileSync(target, "export function add(a, b) { return a - b; }\\n", "utf-8");
   console.log("Attempt 1 complete (intentionally buggy)");
 } else if (count === 2) {
@@ -84,7 +85,6 @@ if (count === 1) {
     console.error("Expected verification failure context on retry 2");
     process.exit(2);
   }
-  // Iteration 2: fix tests, leave a missing JSDoc comment for reviewer to flag
   writeFileSync(target, "export function add(a, b) { return a + b; }\\n", "utf-8");
   console.log("Attempt 2 complete (tests pass, awaiting review)");
 } else {
@@ -97,6 +97,8 @@ if (count === 1) {
     "/** Adds two numbers. */\\nexport function add(a, b) { return a + b; }\\n",
     "utf-8"
   );
+  // Also create a new untracked file to prove it appears in diff AND applies cleanly
+  writeFileSync(join(process.cwd(), "helper.js"), "export const ok = true;\\n", "utf-8");
   console.log("Attempt 3 complete (review feedback addressed)");
 }
 `,
@@ -148,6 +150,7 @@ if (count === 1) {
       reviewerServer.listen(0, "127.0.0.1", () => {
         const port = (reviewerServer.address() as any).port;
         reviewerEndpoint = `http://127.0.0.1:${port}/v1`;
+        process.env.PI_ALLOWED_ENDPOINT_ORIGINS = `http://127.0.0.1:${port}`;
         resolve();
       })
     );
@@ -156,12 +159,15 @@ if (count === 1) {
       PI_BIN: process.env.PI_BIN,
       PI_AGENT_DIR: process.env.PI_AGENT_DIR,
       PI_TASK_STORE: process.env.PI_TASK_STORE,
+      PI_ALLOWED_ENDPOINT_ORIGINS: process.env.PI_ALLOWED_ENDPOINT_ORIGINS,
+      PI_CLEANUP_ON_APPROVE: process.env.PI_CLEANUP_ON_APPROVE,
       FAKE_PI_NOISY: process.env.FAKE_PI_NOISY,
       PI_WORKER_ENV_ALLOWLIST: process.env.PI_WORKER_ENV_ALLOWLIST,
     };
     process.env.PI_BIN = fakePiPath;
     process.env.PI_AGENT_DIR = join(tempRoot, "agent");
     process.env.PI_TASK_STORE = join(tempRoot, "tasks.json");
+    delete process.env.PI_CLEANUP_ON_APPROVE;
     delete process.env.FAKE_PI_NOISY;
     resetPiBinaryCache();
     resetRecoveryState();
@@ -178,7 +184,7 @@ if (count === 1) {
     rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it("drives brief -> worktree -> verify fail -> retry -> review fail -> retry -> approve -> cleanup", async () => {
+  it("drives full loop, retains approved worktree, includes untracked diff, and applies cleanly", async () => {
     const result = await runPiTask({
       cwd: repoDir,
       task: "Fix add(a, b) in math.js to return the sum and document it.",
@@ -191,20 +197,47 @@ if (count === 1) {
     expect(result.iteration).toBe(3);
     expect(reviewCalls).toBe(2);
     expect(result.review?.verdict).toBe("APPROVED");
-    expect(result.totalOutputBytes).toBeGreaterThan(0);
-    expect(result.estimatedTokens).toBeGreaterThan(0);
+    expect(result.worktreePath).toBeTruthy();
+    expect(result.diffTruncated).toBe(false);
     expect(result.rawDiff).toContain("/** Adds two numbers. */");
+    expect(result.rawDiff).toContain("+export const ok = true;");
 
-    // Primary working tree must remain untouched
+    // Primary tree untouched and approved worktree retained for apply/discard
     expect(readFileSync(join(repoDir, "math.js"), "utf-8")).toContain("return 0");
+    expect(existsSync(result.worktreePath!)).toBe(true);
 
-    // Approved task persisted and its worktree cleaned up
+    const applied = applyTaskWorktree(result.taskId);
+    expect(applied.applied).toBe(true);
+    expect(applied.filesApplied).toContain("math.js");
+    expect(applied.filesApplied).toContain("helper.js");
+    expect(readFileSync(join(repoDir, "math.js"), "utf-8")).toContain("/** Adds two numbers. */");
+    expect(readFileSync(join(repoDir, "helper.js"), "utf-8")).toContain("export const ok = true;");
+    expect(existsSync(result.worktreePath!)).toBe(false);
+
     const persisted = getTask(result.taskId);
     expect(persisted?.status).toBe("APPROVED");
-    expect(persisted?.reviewStatus).toBe("APPROVED");
-    if (persisted?.worktree) {
-      expect(existsSync(persisted.worktree)).toBe(false);
-    }
+    expect(persisted?.worktree).toBeUndefined();
+  });
+
+  it("warns on dirty primary tree and supports discarding retained worktree", async () => {
+    writeFileSync(join(repoDir, "dirty.txt"), "local uncommitted\n", "utf-8");
+    const result = await runPiTask({
+      cwd: repoDir,
+      task: "Attempt noisy worker",
+      provider: "ollama",
+      endpoint: reviewerEndpoint,
+      maxOutputBytes: 1024,
+      maxIterations: 1,
+      timeoutMs: 10_000,
+    });
+    expect(result.warnings?.[0]).toContain("uncommitted change");
+    expect(result.worktreePath).toBeTruthy();
+    expect(existsSync(result.worktreePath!)).toBe(true);
+
+    const discarded = discardTaskWorktree(result.taskId);
+    expect(discarded.discarded).toBe(true);
+    expect(existsSync(result.worktreePath!)).toBe(false);
+    expect(getTask(result.taskId)?.status).toBe("CANCELLED");
   });
 
   it("enforces maxOutputBytes and terminates runaway workers cleanly", async () => {

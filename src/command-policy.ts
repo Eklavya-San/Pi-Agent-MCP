@@ -12,15 +12,51 @@ export interface CommandPolicyDecision {
   reason?: string;
 }
 
+const SHELL_CHAINING_RE = /(?:;|&&|\|\||\|`|`|\|\s|(?<!\|)\|(?!\|)|\$\(|<\(|>\(|[\r\n]|>|<)/;
+
+function hasDangerousRm(command: string): boolean {
+  // Match rm invocations anywhere across shell segments
+  const rmSegments = command.match(/\brm\b[^;\n|&]*/gi) || [];
+  for (const segment of rmSegments) {
+    const tokens = segment.trim().split(/\s+/).slice(1);
+    let hasRecursive = false;
+    let hasForce = false;
+    const targets: string[] = [];
+
+    for (const token of tokens) {
+      if (token === "--") continue;
+      if (token === "--recursive") hasRecursive = true;
+      else if (token === "--force") hasForce = true;
+      else if (/^-[A-Za-z]+$/.test(token)) {
+        if (/[rR]/.test(token)) hasRecursive = true;
+        if (/f/.test(token)) hasForce = true;
+      } else if (!token.startsWith("-")) {
+        targets.push(token.replace(/^['"]|['"]$/g, ""));
+      }
+    }
+
+    if (hasRecursive && hasForce) {
+      for (const target of targets) {
+        if (
+          /^\/+\*?$/.test(target) ||
+          /^~(?:\/\*?)?$/.test(target) ||
+          /^\$(?:HOME|\{HOME\})(?:\/\*?)?$/i.test(target) ||
+          /^%USERPROFILE%(?:\\\*?)?$/i.test(target)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 const DEFAULT_DENY_RULES: Array<{ label: string; pattern: RegExp }> = [
-  { label: "git push", pattern: /\bgit\s+push\b/i },
-  {
-    label: "rm -rf /",
-    pattern: /\brm\s+(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*)\s+\/(?:\s|\*|$)/i,
-  },
+  // Catch `git push` even with global options like `git -C . push` or `git -c k=v push`
+  { label: "git push", pattern: /\bgit\b(?:\s+-[^\s]+|\s+[^;\n|&]*?)?\s+push\b/i },
   {
     label: "curl/wget piped to shell",
-    pattern: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b/i,
+    pattern: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|cmd)\b/i,
   },
   {
     label: "destructive system command",
@@ -66,9 +102,21 @@ export function loadCommandPolicy(): CommandPolicy {
   };
 }
 
+function matchesAllowEntry(commandLower: string, entryLower: string): boolean {
+  if (commandLower === entryLower) return true;
+  if (!commandLower.startsWith(entryLower)) return false;
+  const nextChar = commandLower.charAt(entryLower.length);
+  return /\s/.test(nextChar);
+}
+
 /**
- * Evaluates a shell command against built-in dangerous-command deny rules and
- * optional user-configured allow/deny substring lists. Deny always wins.
+ * Evaluates a shell command against built-in dangerous-command rules and
+ * optional allow/deny lists. When an allowlist is active, shell chaining,
+ * piping, substitution, and redirection operators are rejected and entries must
+ * match at a command-prefix token boundary.
+ *
+ * NOTE: Text-based filtering is defense-in-depth only; real isolation requires
+ * running both the worker and verification inside a container sandbox.
  */
 export function evaluateCommandPolicy(
   command: string,
@@ -77,6 +125,10 @@ export function evaluateCommandPolicy(
   const trimmed = command.trim();
   if (!trimmed) {
     return { allowed: false, reason: "Command is empty" };
+  }
+
+  if (hasDangerousRm(trimmed)) {
+    return { allowed: false, reason: "Matches built-in deny rule (destructive rm -rf)" };
   }
 
   for (const rule of DEFAULT_DENY_RULES) {
@@ -95,9 +147,15 @@ export function evaluateCommandPolicy(
   }
 
   if (policy.allow.length > 0) {
+    if (SHELL_CHAINING_RE.test(trimmed)) {
+      return {
+        allowed: false,
+        reason: "Shell chaining, piping, substitution, or redirection is blocked under allowlist",
+      };
+    }
     const permitted = policy.allow.some((entry) => {
       const needle = entry.trim().toLowerCase();
-      return Boolean(needle && lower.includes(needle));
+      return Boolean(needle && matchesAllowEntry(lower, needle));
     });
     if (!permitted) {
       return { allowed: false, reason: "Command does not match configured allowlist" };

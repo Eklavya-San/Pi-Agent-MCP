@@ -29,15 +29,19 @@ Child worker and verification subprocesses **do not** inherit `process.env`. Onl
 
 ### Verification command policy (`src/command-policy.ts`)
 Commands run directly by `src/verify.ts` (including `pi_review_task`'s `testCommand` and `PI_VERIFY_COMMAND`) are checked before spawning a shell:
-- Built-in deny rules block high-risk patterns including `git push`, `rm -rf /`, `curl`/`wget` piped to a shell, `mkfs`, `dd if=`, `shutdown`, `reboot`, and fork bombs.
-- Optional allow/deny substring lists can be configured via `PI_COMMAND_ALLOWLIST`, `PI_COMMAND_DENYLIST`, or `~/.pi-agent-mcp/command-policy.json` (`PI_COMMAND_POLICY_FILE`). Deny rules always override allow rules.
+- Built-in deny rules block high-risk patterns including `git push` (including global flags such as `git -C . push`), `rm` recursive+force variants targeting `/`, `/*`, `~`, `$HOME`, or `%USERPROFILE%`, `curl`/`wget` piped to a shell, `mkfs`, `dd if=`, `shutdown`, `reboot`, and fork bombs.
+- When an allowlist (`PI_COMMAND_ALLOWLIST` / policy file `allow`) is active, shell chaining, piping, substitution, and redirection operators (`;`, `&&`, `||`, `|`, backticks, `$(...)`, `<`, `>`, newlines) are rejected and allowlist entries must match at a command-prefix token boundary.
+- **Note:** Text-based filtering is defense-in-depth only; real isolation requires running both the worker **and** verification inside a container sandbox.
 
 ### Optional container sandbox (`src/sandbox.ts`)
-Set `PI_SANDBOX_MODE=docker` and `PI_SANDBOX_IMAGE=<image>` to wrap `pi` invocations inside Docker with:
+Set `PI_SANDBOX_MODE=docker` and `PI_SANDBOX_IMAGE=<image>` to wrap **both** `pi` worker invocations and `src/verify.ts` verification commands inside Docker with:
 - `--read-only`, `--tmpfs /tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`
 - Only the task worktree mounted at `/workspace` (no host home directory or Docker socket)
-- `--network none` by default (override explicitly with `PI_SANDBOX_NETWORK` when the worker needs to reach its model server)
+- `--network none` by default for the worker (override explicitly with `PI_SANDBOX_NETWORK`) and **always `--network none`** for verification checks
 - Environment variables forwarded by name (`-e KEY`) rather than passing secret values on the `docker run` command line
+
+### Endpoint override restriction (`src/providers.ts`)
+Any `endpoint` override passed to `buildPiRunnerEnv()` or `runPiReview()` is validated against configured provider origins (`getProviders()`) plus explicit `PI_ALLOWED_ENDPOINT_ORIGINS`. Unconfigured origins fail closed, and a provider's API key is never sent to a different origin.
 
 ### Web UI hardening (`src/web.ts`)
 - Binds to `127.0.0.1` by default and **refuses to start** on a non-loopback `PI_WEB_HOST` unless `PI_WEB_TOKEN` is explicitly set.

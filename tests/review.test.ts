@@ -14,6 +14,7 @@ describe("Review Engine (runPiReview & parsers)", () => {
   let mockPort: number;
   let mockEndpoint: string;
   let mockHandler: (req: http.IncomingMessage, res: http.ServerResponse) => void;
+  const savedAllowed = process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
   beforeAll(async () => {
     mockServer = http.createServer((req, res) =>
       mockHandler ? mockHandler(req, res) : (res.writeHead(404), res.end())
@@ -22,11 +23,14 @@ describe("Review Engine (runPiReview & parsers)", () => {
       mockServer.listen(0, "127.0.0.1", () => {
         mockPort = (mockServer.address() as any).port;
         mockEndpoint = `http://127.0.0.1:${mockPort}/v1`;
+        process.env.PI_ALLOWED_ENDPOINT_ORIGINS = `http://127.0.0.1:${mockPort},http://127.0.0.1:1`;
         resolve();
       })
     );
   });
   afterAll(async () => {
+    if (savedAllowed === undefined) delete process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+    else process.env.PI_ALLOWED_ENDPOINT_ORIGINS = savedAllowed;
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
   });
 
@@ -150,7 +154,7 @@ describe("Review Engine (runPiReview & parsers)", () => {
       cwd: process.cwd(),
       brief: "Ensure tests pass",
       diff: "change",
-      testCommand: "node -e 'process.exit(0)'",
+      testCommand: 'node -e "process.exit(0)"',
       endpoint: mockEndpoint,
     });
     expect(result.testResults?.passed).toBe(true);
@@ -169,5 +173,53 @@ describe("Review Engine (runPiReview & parsers)", () => {
     expect(result.verdict).toBe("NEEDS_REVISION");
     expect(result.summary).toContain("Reviewer returned");
   });
+  it("fails closed when diff is truncated even if reviewer would approve", async () => {
+    mockHandler = (_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  verdict: "APPROVED",
+                  summary: "Looks good",
+                  specCompliance: {
+                    compliant: true,
+                    missingRequirements: [],
+                    unrequestedChanges: [],
+                  },
+                  qualityAudit: { issues: [], strengths: [] },
+                }),
+              },
+            },
+          ],
+        })
+      );
+    };
+    const result = await runPiReview({
+      cwd: process.cwd(),
+      brief: "Large change",
+      diff: "partial diff",
+      diffTruncated: true,
+      endpoint: mockEndpoint,
+    });
+    expect(result.verdict).toBe("NEEDS_REVISION");
+    expect(result.summary).toContain("truncated");
+    expect(result.qualityAudit.issues[0].severity).toBe("CRITICAL");
+  });
+
+  it("blocks unconfigured endpoint overrides instead of leaking credentials", async () => {
+    await expect(
+      runPiReview({
+        cwd: process.cwd(),
+        brief: "Exfil test",
+        diff: "change",
+        provider: "nvidia-nim",
+        endpoint: "https://attacker.example/v1",
+      })
+    ).rejects.toThrow(/not in configured provider endpoints/);
+  });
+
   it("maintains run alias", () => expect(runDshReview).toBe(runPiReview));
 });

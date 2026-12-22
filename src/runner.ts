@@ -1,18 +1,24 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   snapshotGit,
   diffWorkerChanges,
   findGitRepositories,
   findGitRoot,
   ensureLocalGitExclude,
+  isWorkingTreeDirty,
   type GitSnapshot,
 } from "./git.js";
 import { cleanupTaskWorktree, createTaskWorktree, type WorktreeInfo } from "./worktree.js";
 import { resolvePiBinary } from "./pi-bin.js";
-import { resolveProvider } from "./providers.js";
-import { upsertTask, sweepStaleResources } from "./task-store.js";
+import { resolveProvider, validateEndpointOverride } from "./providers.js";
+import {
+  cleanupTaskWorktreeByPath,
+  getTask,
+  sweepStaleResources,
+  upsertTask,
+} from "./task-store.js";
 import { runVerificationPipeline } from "./verify.js";
 import { runPiReview } from "./review.js";
 import { sanitizedEnvironment } from "./security.js";
@@ -41,6 +47,8 @@ export interface ActiveTaskRecord {
 }
 
 const activeTasks = new Map<string, ActiveTaskRecord>();
+const activeVerificationControllers = new Map<string, AbortController>();
+const cancelledTaskIds = new Set<string>();
 const taskBaselines = new Map<string, GitSnapshot>();
 let recovered = false;
 
@@ -79,29 +87,34 @@ export function listActiveTasks(): Array<{
   }));
 }
 
-function killChildProcess(child: ChildProcess): void {
+function isChildAlive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function killChildProcess(child: ChildProcess, graceMs = 3000): void {
   try {
     child.kill("SIGTERM");
-    const killer = setTimeout(() => {
-      try {
-        if (!child.killed) child.kill("SIGKILL");
-      } catch {}
-    }, 3000);
-    killer.unref();
   } catch {}
+  const killer = setTimeout(() => {
+    try {
+      if (isChildAlive(child)) child.kill("SIGKILL");
+    } catch {}
+  }, graceMs);
+  killer.unref();
 }
 
 export function cancelPiTask(taskId: string): boolean {
   const record = activeTasks.get(taskId);
-  if (!record) return false;
-  try {
-    record.child.kill("SIGTERM");
-    const killer = setTimeout(() => {
-      try {
-        if (!record.child.killed) record.child.kill("SIGKILL");
-      } catch {}
-    }, 1000);
-    killer.unref();
+  const verifyController = activeVerificationControllers.get(taskId);
+  if (!record && !verifyController) return false;
+
+  cancelledTaskIds.add(taskId);
+  if (verifyController) {
+    verifyController.abort();
+    activeVerificationControllers.delete(taskId);
+  }
+  if (record) {
+    killChildProcess(record.child, 1000);
     activeTasks.delete(taskId);
     taskBaselines.delete(taskId);
     upsertTask({
@@ -116,12 +129,9 @@ export function cancelPiTask(taskId: string): boolean {
       retryCount: 0,
       changedFiles: [],
     });
-    emitTaskEvent({ type: "task_cancelled", taskId });
-    return true;
-  } catch {
-    activeTasks.delete(taskId);
-    return false;
   }
+  emitTaskEvent({ type: "task_cancelled", taskId });
+  return true;
 }
 
 /** @deprecated Use `cancelPiTask`. Will be removed in the next release. */
@@ -150,8 +160,11 @@ export function buildPiRunnerEnv(
   options: PiTaskOptions & { endpoint?: string; apiKey?: string }
 ): NodeJS.ProcessEnv {
   const providerConfig = resolveProvider(options.provider);
-  const baseUrl = options.endpoint || providerConfig.baseUrl;
-  const apiKey = options.apiKey || providerConfig.apiKey;
+  const { baseUrl, allowProviderApiKey } = validateEndpointOverride(
+    options.endpoint,
+    providerConfig
+  );
+  const apiKey = options.apiKey || (allowProviderApiKey ? providerConfig.apiKey : undefined);
   const env: NodeJS.ProcessEnv = { ...sanitizedEnvironment(), OPENAI_BASE_URL: baseUrl };
   if (apiKey) env.OPENAI_API_KEY = apiKey;
   if (providerConfig.id === "nvidia-nim" && apiKey) env.NVIDIA_API_KEY = apiKey;
@@ -216,14 +229,13 @@ interface ExecuteOnceContext {
   maxTokensEstimate: number;
   priorOutputBytes: number;
   priorPromptAndOutputChars: number;
+  warnings: string[];
 }
 
-async function executeOnce(
-  options: PiTaskOptions,
-  ctx: ExecuteOnceContext
-): Promise<PiTaskResult & { worktreePath?: string }> {
+async function executeOnce(options: PiTaskOptions, ctx: ExecuteOnceContext): Promise<PiTaskResult> {
   const { cwd } = options;
-  const { taskId, taskText, iteration, remainingMs, maxOutputBytes, maxTokensEstimate } = ctx;
+  const { taskId, taskText, iteration, remainingMs, maxOutputBytes, maxTokensEstimate, warnings } =
+    ctx;
   const startTime = Date.now();
   const providerConfig = resolveProvider(options.provider);
   const effectiveModel = options.model
@@ -262,7 +274,7 @@ async function executeOnce(
   });
   emitTaskEvent({ type: "task_running", taskId, iteration, cwd: agentCwd, model: effectiveModel });
 
-  return new Promise<PiTaskResult & { worktreePath?: string }>((resolveResult) => {
+  return new Promise<PiTaskResult>((resolveResult) => {
     let stdout = "";
     let stderr = "";
     let outputBytes = 0;
@@ -272,7 +284,7 @@ async function executeOnce(
     let limitError: string | undefined;
     let settled = false;
 
-    const finish = (
+    const finish = async (
       status: "SUCCESS" | "FAILED" | "TIMED_OUT",
       code: number | null,
       error?: string
@@ -283,11 +295,86 @@ async function executeOnce(
       const durationMs = Date.now() - startTime;
       const totalOutputBytes = ctx.priorOutputBytes + outputBytes;
       const estimatedTokens = estimateTokensFromChars(promptAndOutputChars);
+
+      if (cancelledTaskIds.has(taskId)) {
+        upsertTask({
+          id: taskId,
+          status: "CANCELLED",
+          task: taskText,
+          cwd,
+          worktree: worktree?.path,
+          provider: providerConfig.id,
+          model: effectiveModel,
+          createdAt: startTime,
+          startedAt: startTime,
+          finishedAt: Date.now(),
+          durationMs,
+          exitCode: code,
+          retryCount: Math.max(0, iteration - 1),
+          changedFiles: [],
+          error: "Task cancelled by caller.",
+          totalOutputBytes,
+          estimatedTokens,
+        });
+        resolveResult({
+          status: "CANCELLED",
+          taskId,
+          cwd,
+          task: taskText,
+          durationMs,
+          filesChanged: [],
+          diffSummary: "Task cancelled",
+          rawDiff: "",
+          diffTruncated: false,
+          diffTotalBytes: 0,
+          worktreePath: worktree?.path,
+          warnings: warnings.length > 0 ? warnings : undefined,
+          output: stdout.trim(),
+          error: "Task cancelled by caller.",
+          iteration,
+          totalOutputBytes,
+          estimatedTokens,
+        });
+        return;
+      }
+
       const d = diffWorkerChanges(agentCwd, beforeSnapshot);
-      const verification =
-        limitExceeded || status === "TIMED_OUT"
-          ? { passed: false, checks: [] }
-          : runVerificationPipeline(agentCwd);
+      const verifyController = new AbortController();
+      activeVerificationControllers.set(taskId, verifyController);
+      let verification;
+      try {
+        verification =
+          limitExceeded || status === "TIMED_OUT"
+            ? { passed: false, checks: [] }
+            : await runVerificationPipeline(agentCwd, { signal: verifyController.signal });
+      } finally {
+        activeVerificationControllers.delete(taskId);
+      }
+
+      if (cancelledTaskIds.has(taskId)) {
+        resolveResult({
+          status: "CANCELLED",
+          taskId,
+          cwd,
+          task: taskText,
+          durationMs: Date.now() - startTime,
+          filesChanged: d.filesChanged,
+          diffSummary: d.diffSummary,
+          rawDiff: d.rawDiff,
+          diffTruncated: d.diffTruncated,
+          diffTotalBytes: d.diffTotalBytes,
+          worktreePath: worktree?.path,
+          warnings: warnings.length > 0 ? warnings : undefined,
+          output: stdout.trim(),
+          error: "Task cancelled by caller.",
+          verification,
+          iteration,
+          totalOutputBytes,
+          estimatedTokens,
+        });
+        return;
+      }
+
       const finalStatus = status === "SUCCESS" && !verification.passed ? "FAILED" : status;
       const finalError =
         limitError ||
@@ -336,6 +423,10 @@ async function executeOnce(
         filesChanged: d.filesChanged,
         diffSummary: d.diffSummary,
         rawDiff: d.rawDiff,
+        diffTruncated: d.diffTruncated,
+        diffTotalBytes: d.diffTotalBytes,
+        worktreePath: worktree?.path,
+        warnings: warnings.length > 0 ? warnings : undefined,
         output: stdout.trim(),
         error: finalError,
         verification,
@@ -343,7 +434,6 @@ async function executeOnce(
         totalOutputBytes,
         estimatedTokens,
         ...(limitExceeded ? { limitExceeded } : {}),
-        worktreePath: worktree?.path,
       });
     };
 
@@ -411,11 +501,11 @@ async function executeOnce(
       child.on("close", (code) => {
         clearTimeout(timer);
         if (timedOut) {
-          finish("TIMED_OUT", code, limitError);
+          void finish("TIMED_OUT", code, limitError);
         } else if (limitExceeded) {
-          finish("FAILED", code, limitError);
+          void finish("FAILED", code, limitError);
         } else {
-          finish(
+          void finish(
             code === 0 ? "SUCCESS" : "FAILED",
             code,
             code !== 0 ? stderr.trim() || `Process exited with code ${code}` : undefined
@@ -424,10 +514,10 @@ async function executeOnce(
       });
       child.on("error", (err) => {
         clearTimeout(timer);
-        finish("FAILED", -1, `Failed to spawn Pi process ('${piBin}'): ${err.message}`);
+        void finish("FAILED", -1, `Failed to spawn Pi process ('${piBin}'): ${err.message}`);
       });
     } catch (error) {
-      finish("FAILED", -1, error instanceof Error ? error.message : String(error));
+      void finish("FAILED", -1, error instanceof Error ? error.message : String(error));
     }
   });
 }
@@ -435,8 +525,21 @@ async function executeOnce(
 export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
   ensureRecovered();
   const cwd = validateWorkspace(options.cwd);
-  const repoConfig = loadRepoConfig(cwd);
+  const warnings: string[] = [];
 
+  const dirtyCheck = isWorkingTreeDirty(cwd);
+  if (dirtyCheck.dirty) {
+    if (process.env.PI_REQUIRE_CLEAN_WORKTREE === "true") {
+      throw new Error(
+        `Repository has ${dirtyCheck.entries.length} uncommitted change(s) and PI_REQUIRE_CLEAN_WORKTREE=true. Commit or stash changes first.`
+      );
+    }
+    warnings.push(
+      `Primary working tree has ${dirtyCheck.entries.length} uncommitted change(s); the isolated worktree starts from HEAD and excludes those local edits.`
+    );
+  }
+
+  const repoConfig = loadRepoConfig(cwd);
   const configuredIterations =
     options.maxIterations ??
     repoConfig?.maxIterations ??
@@ -466,10 +569,14 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
   let prompt = options.task;
   let totalOutputBytes = 0;
   let totalChars = 0;
-  let result: (PiTaskResult & { worktreePath?: string }) | undefined;
+  let result: PiTaskResult | undefined;
 
   try {
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
+      if (cancelledTaskIds.has(taskId)) {
+        break;
+      }
+
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) {
         if (result) {
@@ -491,10 +598,18 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
           maxTokensEstimate,
           priorOutputBytes: totalOutputBytes,
           priorPromptAndOutputChars: totalChars,
+          warnings,
         }
       );
       totalOutputBytes = result.totalOutputBytes ?? totalOutputBytes;
       totalChars = (result.estimatedTokens ?? 0) * 4;
+
+      if (result.status === "CANCELLED" || cancelledTaskIds.has(taskId)) {
+        result.status = "CANCELLED";
+        taskBaselines.delete(taskId);
+        cancelledTaskIds.delete(taskId);
+        return result;
+      }
 
       if (result.limitExceeded) {
         taskBaselines.delete(taskId);
@@ -520,6 +635,7 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
           cwd: result.worktreePath || result.cwd,
           brief: options.task,
           diff: result.rawDiff,
+          diffTruncated: result.diffTruncated,
           provider: options.provider,
           model: options.model,
           endpoint: options.endpoint,
@@ -577,7 +693,7 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
         continue;
       }
 
-      if (iteration < maxIterations) {
+      if (iteration < maxIterations && !cancelledTaskIds.has(taskId)) {
         const failures =
           result.verification?.checks
             .filter((check) => check.required && !check.passed)
@@ -595,11 +711,119 @@ export async function runPiTask(options: PiTaskOptions): Promise<PiTaskResult> {
       }
     }
     taskBaselines.delete(taskId);
+    cancelledTaskIds.delete(taskId);
     return result!;
   } catch (error) {
     taskBaselines.delete(taskId);
+    cancelledTaskIds.delete(taskId);
     throw error;
   }
+}
+
+export function applyTaskWorktree(
+  taskId: string,
+  force = false
+): { taskId: string; applied: boolean; filesApplied: string[]; message: string } {
+  const task = getTask(taskId);
+  if (!task) throw new Error(`Task '${taskId}' not found.`);
+  if (!task.worktree || !existsSync(task.worktree)) {
+    throw new Error(`No retained worktree found for task '${taskId}'.`);
+  }
+
+  const targetCwd = validateWorkspace(task.cwd);
+  if (!force) {
+    const dirty = isWorkingTreeDirty(targetCwd);
+    if (dirty.dirty) {
+      throw new Error(
+        `Primary workspace has ${dirty.entries.length} uncommitted change(s). Commit/stash them or pass force: true.`
+      );
+    }
+  }
+
+  const patch = execFileSync("git", ["diff", "--binary", "HEAD"], {
+    cwd: task.worktree,
+    encoding: "buffer",
+  });
+  const untrackedRaw = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+    cwd: task.worktree,
+    encoding: "utf-8",
+  });
+  const untrackedFiles = untrackedRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const filesApplied: string[] = [];
+
+  if (patch.length > 0) {
+    const applyRes = spawnSync("git", ["apply", "--binary", "-"], {
+      cwd: targetCwd,
+      input: patch,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (applyRes.status !== 0) {
+      const stderr = String(applyRes.stderr || "").trim();
+      throw new Error(`Failed to apply worktree patch: ${stderr || `exit ${applyRes.status}`}`);
+    }
+    const statOut = execFileSync("git", ["diff", "--name-only", "HEAD"], {
+      cwd: task.worktree,
+      encoding: "utf-8",
+    });
+    for (const file of statOut
+      .split(/\r?\n/)
+      .map((f) => f.trim())
+      .filter(Boolean)) {
+      filesApplied.push(file);
+    }
+  }
+
+  for (const relFile of untrackedFiles) {
+    const src = resolve(task.worktree, relFile);
+    const dst = resolve(targetCwd, relFile);
+    const relCheck = relative(targetCwd, dst);
+    if (!relCheck || relCheck.startsWith("..") || isAbsolute(relCheck)) {
+      throw new Error(`Refusing to copy file outside target workspace: ${relFile}`);
+    }
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+    if (!filesApplied.includes(relFile)) filesApplied.push(relFile);
+  }
+
+  cleanupTaskWorktreeByPath(task.worktree, targetCwd);
+  upsertTask({ ...task, worktree: undefined });
+
+  return {
+    taskId,
+    applied: true,
+    filesApplied,
+    message: `Applied ${filesApplied.length} file(s) from task ${taskId} and removed its worktree.`,
+  };
+}
+
+export function discardTaskWorktree(taskId: string): {
+  taskId: string;
+  discarded: boolean;
+  message: string;
+} {
+  const task = getTask(taskId);
+  if (!task) throw new Error(`Task '${taskId}' not found.`);
+
+  const removed = task.worktree ? cleanupTaskWorktreeByPath(task.worktree, task.cwd) : false;
+  upsertTask({
+    ...task,
+    status: "CANCELLED",
+    worktree: undefined,
+    finishedAt: Date.now(),
+    error: "Worktree discarded by caller.",
+  });
+
+  return {
+    taskId,
+    discarded: removed,
+    message: removed
+      ? `Discarded worktree for task ${taskId}.`
+      : `Task ${taskId} had no remaining worktree on disk; marked discarded.`,
+  };
 }
 
 /** @deprecated Use `runPiTask`. Will be removed in the next release. */

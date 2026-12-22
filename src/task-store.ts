@@ -141,7 +141,7 @@ function acquireLock(): () => void {
   }
 }
 
-function cleanupApprovedWorktree(worktreePath?: string, repositoryCwd?: string): boolean {
+export function cleanupTaskWorktreeByPath(worktreePath?: string, repositoryCwd?: string): boolean {
   if (!worktreePath || !isAbsolute(worktreePath)) return false;
   const path = resolve(worktreePath);
   const taskId = path.split(/[\\/]/).pop() || "";
@@ -192,7 +192,9 @@ export function upsertTask(task: PersistedTask): void {
     if (index >= 0) tasks[index] = merged;
     else tasks.push(merged);
     writeStore(tasks);
-    if (merged.status === "APPROVED") cleanupApprovedWorktree(merged.worktree, merged.cwd);
+    if (merged.status === "APPROVED" && process.env.PI_CLEANUP_ON_APPROVE === "true") {
+      cleanupTaskWorktreeByPath(merged.worktree, merged.cwd);
+    }
   } finally {
     release();
   }
@@ -253,16 +255,20 @@ export function sweepStaleResources(): StaleSweepSummary {
         recoveredTasks += 1;
         changed = true;
       }
-      if (task.status === "APPROVED" && task.worktree) {
-        if (cleanupApprovedWorktree(task.worktree, task.cwd)) removedWorktrees += 1;
+      if (
+        task.status === "APPROVED" &&
+        task.worktree &&
+        process.env.PI_CLEANUP_ON_APPROVE === "true"
+      ) {
+        if (cleanupTaskWorktreeByPath(task.worktree, task.cwd)) removedWorktrees += 1;
       } else if (
         orphanTtlMs !== null &&
-        (task.status === "FAILED" || task.status === "CANCELLED") &&
+        (task.status === "FAILED" || task.status === "CANCELLED" || task.status === "APPROVED") &&
         task.worktree &&
         task.finishedAt &&
         now - task.finishedAt > orphanTtlMs
       ) {
-        if (cleanupApprovedWorktree(task.worktree, task.cwd)) removedWorktrees += 1;
+        if (cleanupTaskWorktreeByPath(task.worktree, task.cwd)) removedWorktrees += 1;
       }
     }
     if (changed) writeStore(tasks);

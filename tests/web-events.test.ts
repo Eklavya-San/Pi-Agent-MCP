@@ -271,6 +271,39 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
     const sse = trackClient(await connectSse(testPort, TEST_TOKEN));
     const testWorkspace = mkdtempSync(join(tmpdir(), "pi-sse-workspace-"));
     const mockScriptPath = join(tmpdir(), `mock-pi-sse-${Date.now()}.mjs`);
+    const origAllowed = process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+    const mockReviewer = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  verdict: "APPROVED",
+                  summary: "SSE test approved.",
+                  specCompliance: {
+                    compliant: true,
+                    missingRequirements: [],
+                    unrequestedChanges: [],
+                  },
+                  qualityAudit: { issues: [], strengths: [] },
+                }),
+              },
+            },
+          ],
+        })
+      );
+    });
+    let reviewerEndpoint = "";
+    await new Promise<void>((resolve) =>
+      mockReviewer.listen(0, "127.0.0.1", () => {
+        const port = (mockReviewer.address() as any).port;
+        reviewerEndpoint = `http://127.0.0.1:${port}/v1`;
+        process.env.PI_ALLOWED_ENDPOINT_ORIGINS = `http://127.0.0.1:${port}`;
+        resolve();
+      })
+    );
 
     try {
       await sse.waitForEvent((e) => e.type === "init");
@@ -282,6 +315,7 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
       const runPromise = runPiTask({
         cwd: testWorkspace,
         task: "Verify SSE live streaming",
+        endpoint: reviewerEndpoint,
         timeoutMs: 5000,
       });
 
@@ -305,7 +339,10 @@ describe("Server-Sent Events (SSE) & Task Event Bus", () => {
       expect(result.status).toBe("SUCCESS");
       expect(result.output).toContain("SSE log stream line 1");
     } finally {
+      await new Promise<void>((resolve) => mockReviewer.close(() => resolve()));
       delete process.env.PI_BIN;
+      if (origAllowed === undefined) delete process.env.PI_ALLOWED_ENDPOINT_ORIGINS;
+      else process.env.PI_ALLOWED_ENDPOINT_ORIGINS = origAllowed;
       try {
         unlinkSync(mockScriptPath);
       } catch {}
