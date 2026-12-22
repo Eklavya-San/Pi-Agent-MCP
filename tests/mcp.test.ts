@@ -182,7 +182,7 @@ describe("MCP Server Tools Registration & Routing", () => {
 
     const initResp = await waitForResponse(1);
     expect(initResp.result.serverInfo.name).toBe("pi-agent-mcp");
-    expect(initResp.result.serverInfo.version).toBe("1.0.0");
+    expect(initResp.result.serverInfo.version).toBe("1.0.0-rc.1");
 
     // Send initialized notification
     child.stdin.write(

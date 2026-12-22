@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "url";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -353,10 +355,19 @@ export const TOOLS = [
   },
 ];
 
+const PACKAGE_VERSION: string = (() => {
+  try {
+    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+    return JSON.parse(readFileSync(pkgPath, "utf-8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
 export const server = new Server(
   {
     name: "pi-agent-mcp",
-    version: "1.0.0",
+    version: PACKAGE_VERSION,
   },
   {
     capabilities: {

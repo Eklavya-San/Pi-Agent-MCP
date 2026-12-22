@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-mcp",
-  "version": "1.0.0",
+  "version": "1.0.0-rc.1",
   "description": "Autonomous Pi Coding Agent MCP Server for Antigravity & Claude Code with multi-repo git diffing, live terminal streaming, and dual-agent QA verification",
   "main": "build/mcp.js",
   "bin": {
@@ -9,6 +9,8 @@
   },
   "type": "module",
   "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('build',{recursive:true,force:true})\"",
+    "prebuild": "npm run clean",
     "build": "tsc",
     "start": "node build/mcp.js",
     "web": "node build/web.js",
